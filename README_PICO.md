@@ -53,9 +53,9 @@ PC 服务（`/opt/apps/roboticsservice`）在本机监听 TCP 63901，头显上�
 Python 端（`pico_vr/xr_source.py`）只连本机 PC 服务 `127.0.0.1:60061`，与头显怎么连无关，不用改。
 
 ```bash
-bash pico_adb.sh          # adb reverse tcp:63901 tcp:63901，并检查头显上 127.0.0.1:63901 能否连到 PC 服务
-bash pico_adb.sh status   # 设备、隧道、PC 服务，以及头显当前是经 USB 还是经网络连上的
-bash pico_adb.sh off      # 拆掉隧道
+bash scripts/pico_adb.sh          # adb reverse tcp:63901 tcp:63901，并检查头显上 127.0.0.1:63901 能否连到 PC 服务
+bash scripts/pico_adb.sh status   # 设备、隧道、PC 服务，以及头显当前是经 USB 还是经网络连上的
+bash scripts/pico_adb.sh off      # 拆掉隧道
 ```
 
 然后在头显的 XRoboToolkit 里把 PC 地址填 `127.0.0.1` 并重新连接；`status` 显示“经 USB”才算切换成功。

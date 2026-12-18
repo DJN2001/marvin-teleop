@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # PICO 头显经 USB 线（adb）连 XRoboToolkit PC 服务，不走 Wi-Fi。不碰机械臂。
 #
-#   bash pico_adb.sh            # 建立 USB 隧道（adb reverse tcp:63901），并检查
-#   bash pico_adb.sh status     # 只看：设备、隧道、PC 服务、头显当前连的是哪个地址
-#   bash pico_adb.sh off        # 拆掉隧道
+#   bash scripts/pico_adb.sh            # 建立 USB 隧道（adb reverse tcp:63901），并检查
+#   bash scripts/pico_adb.sh status     # 只看：设备、隧道、PC 服务、头显当前连的是哪个地址
+#   bash scripts/pico_adb.sh off        # 拆掉隧道
 #
 # 原理：PC 服务（/opt/apps/roboticsservice，RoboticsServiceProcess）在本机监听 TCP 63901，头显上的
 # XRoboToolkit 客户端（com.xrobotoolkit.client）连它发手柄/头显位姿。adb reverse 让头显上的
@@ -23,7 +23,7 @@ pick_device() {
             exit 1
         fi
         if (( ${#devices[@]} > 1 )); then
-            echo "有多台 adb 设备：${devices[*]}；用 PICO_SERIAL=序列号 bash pico_adb.sh 指定一台。" >&2
+            echo "有多台 adb 设备：${devices[*]}；用 PICO_SERIAL=序列号 bash scripts/pico_adb.sh 指定一台。" >&2
             exit 1
         fi
         SERIAL="${devices[0]}"
@@ -68,5 +68,5 @@ case "${1:-on}" in
         "${ADB[@]}" reverse --remove "tcp:$PORT" 2>/dev/null || true
         echo "USB 隧道已拆除"
         ;;
-    *) echo "用法：bash pico_adb.sh [on|status|off]" >&2; exit 2 ;;
+    *) echo "用法：bash scripts/pico_adb.sh [on|status|off]" >&2; exit 2 ;;
 esac

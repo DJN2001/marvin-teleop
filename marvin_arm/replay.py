@@ -23,7 +23,7 @@ ROW_KEYS = ('time_s', 'state', 'reason', 'q_deg', 'flange_m', 'target_m', 'links
 def latest_trace():
     traces = sorted((ROOT/'artifacts/marvin').glob('drive-*.jsonl'), key=lambda path: path.stat().st_mtime)
     if not traces:
-        raise FileNotFoundError('artifacts/marvin 下没有 drive-*.jsonl；先运行 bash run_marvin.sh 生成轨迹')
+        raise FileNotFoundError('artifacts/marvin 下没有 drive-*.jsonl；先运行 bash scripts/run_marvin.sh 生成轨迹')
     return traces[-1]
 
 

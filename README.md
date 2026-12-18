@@ -6,18 +6,39 @@ PICO VR 手柄遥操作天机 Marvin M6S CCS-696 双臂（右手柄→右臂 B�
 ## 运行
 
 ```bash
-python -m unittest discover -s tests            # 测试，不连真机
-bash run_marvin.sh                              # 模拟
-bash run_marvin.sh --source pico --seconds 30   # 真实 PICO，离线预览（不动手臂）
-bash run_marvin.sh --source pico --enable-motion  # 实机遥操（关节阻抗）：先夹爪回零，再使能并动，手放在急停上
-bash run_marvin.sh --source pico --enable-motion --no-gripper  # 不连夹爪
-bash read_marvin_log.sh                         # 读运行日志
+bash scripts/run_tests.sh                       # 测试，不连真机
+bash scripts/run_marvin.sh                              # 模拟
+bash scripts/run_marvin.sh --source pico --seconds 30   # 真实 PICO，离线预览（不动手臂）
+bash scripts/run_marvin.sh --source pico --enable-motion  # 实机遥操（关节阻抗）：先夹爪回零，再使能并动，手放在急停上
+bash scripts/run_marvin.sh --source pico --enable-motion --no-gripper  # 不连夹爪
+bash scripts/read_marvin_log.sh                         # 读运行日志
 python -m marvin_arm.playback                   # 离线：最近一次实机遥操的回放计划（不动手臂）
 python -m marvin_arm.playback --enable-motion   # 实机回放最近一次遥操路径（会动，夹爪按原时刻开合；--speed 0.5 慢放）
 ```
 
 `python` 指 `env -u PYTHONPATH /home/robot/miniforge3/envs/nero_vr/bin/python`（CPython 3.10，numpy / scipy / PyYAML，见 requirements.txt）。
-PICO 数据服务见 [README_PICO.md](README_PICO.md)；头显用 USB 线代替 Wi-Fi：`bash pico_adb.sh`（见 README_PICO.md 末尾）。夹爪需要 pyserial（`nero_vr` 环境里还没装：`pip install pyserial`）。
+PICO 数据服务见 [README_PICO.md](README_PICO.md)；头显用 USB 线代替 Wi-Fi：`bash scripts/pico_adb.sh`（见 README_PICO.md 末尾）。夹爪需要 pyserial（`nero_vr` 环境里还没装：`pip install pyserial`）。
+
+## 脚本（`scripts/`，都是 `bash scripts/xxx.sh [参数]`，在任何目录下都能运行）
+
+| 脚本 | 作用 | 动手臂？ |
+|---|---|---|
+| `run_marvin.sh` | 遥操：无参数=模拟；`--source pico` 离线预览；`--source pico --enable-motion` 实机 | 仅带 `--enable-motion` |
+| `playback.sh` | 回放一次遥操轨迹：无参数=打印计划；`--enable-motion` 真机回放 | 仅带 `--enable-motion` |
+| `go_home.sh [--arm A]` | 回起始姿态（默认右臂 B） | **会动** |
+| `joint_move.sh` | 关节空间移动（`--to ...` 或 `--joint N --delta-deg D`） | **会动** |
+| `servo_off.sh` | 安全下伺服 | 发指令 |
+| `brake.sh release\|hold` | 强制松闸/抱闸 | **有风险**，见 CLAUDE.md |
+| `load_ident.sh` | 负载辨识（`plan`/`identify` 离线，`collect` 会动） | `collect` 会动 |
+| `diagnose.sh` | 只读诊断控制器 | 否 |
+| `check_sdk.sh` | 检查 SDK | 否 |
+| `trace_report.sh` | 遥操轨迹报告 | 否 |
+| `replay_html.sh` | 轨迹网页回放（`artifacts/marvin/replay.html`） | 否 |
+| `read_marvin_log.sh` | 读 Grip 日志 | 否 |
+| `run_demo.sh` | 离线演示 | 否 |
+| `run_tests.sh` | 全部测试 | 否 |
+| `pico_adb.sh [on\|status\|off]` | PICO 经 USB（adb）连接 | 否 |
+| `pico_record.sh` / `pico_preview.sh` | 录 / 预览 PICO 手柄数据 | 否 |
 
 ## 手柄按键
 

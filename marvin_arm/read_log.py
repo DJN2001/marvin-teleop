@@ -205,7 +205,7 @@ def main():
         directory = args.log_dir or default_log_directory()
         files = list(directory.glob('grip-*.jsonl'))
         if not files:
-            parser.exit(1, f'目录 {directory} 中还没有 Grip 日志。运行 run_marvin.sh，松开后按下 Grip 开始记录。\n')
+            parser.exit(1, f'目录 {directory} 中还没有 Grip 日志。运行 scripts/run_marvin.sh，松开后按下 Grip 开始记录。\n')
         path = max(files, key=lambda p: p.stat().st_mtime_ns)
     try:
         result = summarize(path)

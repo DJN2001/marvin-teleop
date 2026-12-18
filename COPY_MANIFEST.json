@@ -1,7 +1,7 @@
 {
   "created_on": "2026-12-18",
   "source_project": "/home/robot/pico-teleop-marvin",
-  "note": "Teleop-only extraction. Files copied byte-identical, except tests/test_marvin.py (ProbeTests removed because servo_probe was not copied; BrakeTests kept; added test_servo_mode_flag_... and test_left_channel_enables_in_the_requested_servo_mode; run_drive harness accepts extra args), CLAUDE.md and README.md (written new). vendor/ is copied whole (see vendor/marvin_sdk_100343014/SOURCE.md). Edited after copying: marvin_arm/drive.py, left_arm.py, joint_move.py (new --servo-mode impedance|position; default behaviour unchanged). marvin_arm/brake.py added.",
+  "note": "Teleop-only extraction. Files copied byte-identical, except tests/test_marvin.py (ProbeTests removed because servo_probe was not copied; BrakeTests kept; added test_servo_mode_flag_... and test_left_channel_enables_in_the_requested_servo_mode; run_drive harness accepts extra args), CLAUDE.md and README.md (written new). vendor/ is copied whole (see vendor/marvin_sdk_100343014/SOURCE.md). Edited after copying: marvin_arm/drive.py, left_arm.py, joint_move.py (new --servo-mode impedance|position; default behaviour unchanged). marvin_arm/brake.py added. 2026-12-18: top-level .sh scripts moved into scripts/ (wrappers source scripts/_env.sh; hashes of the originals dropped).",
   "files_sha256_at_creation": {
     ".env": "eb8d09730d9f895a1b24432ab17efe92d94de7ec0e4cf038afe1b8d0251e9036",
     ".gitignore": "f0936f9b28d92a51221273ca43bc91abc5052ba9c5257df28604abcb7350954f",
@@ -43,10 +43,7 @@
     "pico_vr/preview.py": "74316c7a64fb7ba73284817ef618fc76f96c7888976e210b60dec63795abc85e",
     "pico_vr/record.py": "53b270b34b902c171498d60bbb978560e75751fd3bc764e6d90418bf97454c16",
     "pico_vr/xr_source.py": "96a3f56bfe928d56e4fcd1f39d05e12b9c00f795fb1c209da09760367d295cc2",
-    "read_marvin_log.sh": "a3c15cc0962615b0438a33e360882f59f84b9e7e20da20574b82c558e05d9e6f",
     "requirements.txt": "33ac7faf44085cf520fae49be0d524438adb517865595cae828ae675127c9829",
-    "run_demo.sh": "c7ada8b3b7a74821db26cd70d054cc8b9790c0568ad97194e9717a98b61fae7c",
-    "run_marvin.sh": "9295f7ee753986d225de57f373232e8bc37f00d8d143cb8eaf680ba4a47344ed",
     "templates/page.html": "f35faeb33605f93c61a9cbb70d33fa152a7e8ad34334a687517f17979cb279c2",
     "templates/preview.html": "d4eb62c2a5ba46029b306a36bc6594b23908c7c29f3f55a60e3da92e958009ed",
     "tests/test_joint_move.py": "fdbaafc4cd483cdac14ec791d07e2e102fb15d1f7f92a2c43ad8ddff5ebab145",
