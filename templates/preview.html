@@ -1,0 +1,89 @@
+<div id="nero-offline-view">
+  <h2>PICO 新机械臂工程 · 旧模型参考预览</h2>
+  <div class="viz-controls">
+    <label class="form-label">模拟场景
+      <select class="form-select" data-role="scenario" aria-label="模拟场景"></select>
+    </label>
+    <button class="btn btn-primary" type="button" data-role="play">播放</button>
+    <span class="viz-badge">离线预览 · 无硬件指令</span>
+  </div>
+  <div class="viz-row"><span data-role="state" aria-live="polite"></span><span class="text-small" data-role="time"></span></div>
+  <svg class="nero-scene" role="img" aria-label="NERO 七关节运动学骨架和末端目标，无碰撞外形模型"></svg>
+  <div class="viz-row text-small">
+    <span><span class="nero-swatch" style="background:var(--viz-series-1)"></span>模拟机械臂</span>
+    <span><span class="nero-ring" style="border-color:var(--viz-series-2)"></span>手柄映射目标</span>
+    <span>基座坐标：X 前 · Y 左 · Z 上（m）</span>
+  </div>
+  <label class="form-label">回放进度
+    <input class="form-range" type="range" min="0" max="150" value="0" step="1" data-role="seek" aria-label="回放进度">
+  </label>
+  <p class="text-small" data-role="detail"></p>
+  <details>
+    <summary>七个关节角度</summary>
+    <div class="table-responsive"><table class="table table-sm"><thead><tr><th>J1</th><th>J2</th><th>J3</th><th>J4</th><th>J5</th><th>J6</th><th>J7</th></tr></thead><tbody><tr data-role="joints"></tr></tbody></table></div>
+  </details>
+  <script type="application/json" data-role="data">__TRACE_DATA__</script>
+</div>
+<style>
+  #nero-offline-view .nero-scene { display:block; width:100%; height:350px; overflow:hidden; }
+  #nero-offline-view .nero-swatch {display:inline-block; width:16px; height:3px; vertical-align:middle; margin-right:5px;}
+  #nero-offline-view .nero-ring {display:inline-block; width:9px; height:9px; border:2px solid; border-radius:50%; vertical-align:middle; margin-right:5px;}
+  #nero-offline-view .nero-scene text {fill:var(--foreground);}
+</style>
+<script>
+(() => {
+  const root=document.getElementById('nero-offline-view');
+  const find=role=>root.querySelector('[data-role="'+role+'"]');
+  const data=JSON.parse(find('data').textContent);
+  const select=find('scenario'), seek=find('seek'), play=find('play'), svg=root.querySelector('.nero-scene');
+  const names={WAIT_RELEASE:'等待松手',READY:'保持',FOLLOWING:'跟随',LATCHED:'已暂停，需重新握持'};
+  let scenario=0, index=0, running=false, startTime=0, startIndex=0, raf=0;
+  const reduced=matchMedia('(prefers-reduced-motion: reduce)').matches;
+  data.scenarios.forEach((item,i)=>{const option=document.createElement('option'); option.value=i; option.textContent=item.label; select.appendChild(option);});
+  const ns='http://www.w3.org/2000/svg';
+  function el(tag,attrs,text){const node=document.createElementNS(ns,tag);Object.entries(attrs).forEach(([k,v])=>node.setAttribute(k,v));if(text!==undefined)node.textContent=text;svg.appendChild(node);return node;}
+  function frames(){return data.scenarios[scenario].frames;}
+  function save(){if(window.openai?.setWidgetState)window.openai.setWidgetState({modelContent:{scenario:data.scenarios[scenario].id,time_s:frames()[index].time_s},privateContent:{scenario,index}}).catch(()=>{});}
+  function stop(){running=false;cancelAnimationFrame(raf);play.textContent='播放';}
+  function draw(){
+    const all=frames(), f=all[index]; seek.max=all.length-1; seek.value=index;
+    find('state').textContent=names[f.state]+' · '+f.reason;
+    find('time').textContent=f.time_s.toFixed(2)+' / '+all[all.length-1].time_s.toFixed(2)+' s';
+    const xyz=f.flange_m.map(x=>x.toFixed(3)).join(', ');
+    find('detail').textContent='末端安装面 ['+xyz+'] m · 握持 '+(f.grip===null?'无数据':f.grip.toFixed(1))+' · 扳机开合预览 '+(f.gripper_preview===null?'保持':Math.round(f.gripper_preview*100)+'%');
+    find('joints').replaceChildren(...f.q_deg.map(v=>{const td=document.createElement('td');td.className='tabular-nums';td.textContent=v.toFixed(1)+'°';return td;}));
+    const width=Math.max(280,svg.getBoundingClientRect().width), height=Math.min(350,Math.max(235,width*0.55+60));
+    svg.style.height=height+'px';
+    svg.setAttribute('viewBox',`0 0 ${width} ${height}`);svg.replaceChildren();
+    el('title',{},'七关节运动学骨架；空心圆为手柄映射目标');
+    const scale=(height-70)/0.72, cx=width/2, ground=height-42;
+    function project(p){return [cx+scale*(0.84*p[0]-0.70*p[1]),ground-scale*(p[2]+0.30*p[0]+0.22*p[1])];}
+    function line(a,b,attrs){const u=project(a),v=project(b);el('line',{x1:u[0],y1:u[1],x2:v[0],y2:v[1],...attrs});}
+    for(let n=-3;n<=3;n++){const t=n*0.1;line([t,-.3,0],[t,.3,0],{stroke:'var(--border)','stroke-width':1});line([-.3,t,0],[.3,t,0],{stroke:'var(--border)','stroke-width':1});}
+    [[.25,0,0,'X'],[0,.25,0,'Y'],[0,0,.25,'Z']].forEach(p=>{line([0,0,0],p,{stroke:'var(--muted-foreground)','stroke-width':1});const [x,y]=project(p);el('text',{x:x+5,y:y-5},p[3]);});
+    const trace=all.slice(0,index+1).map(row=>project(row.flange_m).join(',')).join(' ');
+    el('polyline',{points:trace,fill:'none',stroke:'var(--viz-series-1)','stroke-width':1.5,opacity:.35});
+    el('polyline',{points:data.home_links_m.map(p=>project(p).join(',')).join(' '),fill:'none',stroke:'var(--border)','stroke-width':5,'stroke-linecap':'round','stroke-linejoin':'round'});
+    el('polyline',{points:f.links_m.map(p=>project(p).join(',')).join(' '),fill:'none',stroke:'var(--viz-series-1)','stroke-width':7,'stroke-linecap':'round','stroke-linejoin':'round'});
+    f.links_m.forEach(p=>{const[x,y]=project(p);el('circle',{cx:x,cy:y,r:4,fill:'var(--background)',stroke:'var(--viz-series-1)','stroke-width':2});});
+    const [tx,ty]=project(f.target_m);el('circle',{cx:tx,cy:ty,r:8,fill:'none',stroke:'var(--viz-series-2)','stroke-width':2});
+    const [fx,fy]=project(f.flange_m);el('circle',{cx:fx,cy:fy,r:3,fill:'var(--viz-series-1)'});
+  }
+  function tick(now){
+    if(!running)return;
+    const all=frames(), elapsed=(now-startTime)/1000, target=all[startIndex].time_s+elapsed;
+    let next=index;
+    while(next+1<all.length && all[next+1].time_s<=target)next++;
+    if(next!==index && (!reduced || next-index>=5 || next===all.length-1)){index=next;draw();}
+    if(target>=all[all.length-1].time_s){index=all.length-1;draw();stop();save();return;}
+    raf=requestAnimationFrame(tick);
+  }
+  play.addEventListener('click',()=>{if(running){stop();save();return;}if(index>=frames().length-1)index=0;running=true;startTime=performance.now();startIndex=index;play.textContent='暂停';raf=requestAnimationFrame(tick);});
+  select.addEventListener('change',()=>{stop();scenario=Number(select.value);index=0;draw();save();});
+  seek.addEventListener('input',()=>{stop();index=Number(seek.value);draw();});seek.addEventListener('change',save);
+  function restore(state){const s=state?.privateContent;if(!s)return;stop();scenario=Math.max(0,Math.min(data.scenarios.length-1,Number(s.scenario)||0));index=Math.max(0,Math.min(frames().length-1,Number(s.index)||0));select.value=scenario;draw();}
+  restore(window.openai?.widgetState);
+  window.addEventListener('openai:set_globals',event=>restore(event.detail?.globals?.widgetState));
+  new ResizeObserver(draw).observe(svg);draw();
+})();
+</script>

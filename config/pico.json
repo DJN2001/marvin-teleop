@@ -1,0 +1,17 @@
+{
+  "side": "right",
+  "position_filter_alpha": 0.5,
+  "orientation_filter_alpha": 0.5,
+  "headset_min_horizontal": 0.2,
+  "rate_hz": 50,
+  "stale_timeout_s": 0.4,
+  "motion_log": {
+    "enabled": true,
+    "window_s": 60.0,
+    "idle_s": 0.0,
+    "check_s": 0.1,
+    "hand_move_m": 0.005,
+    "joint_move_deg": 0.5
+  },
+  "note": "PICO/VR input settings reused from the original project. No robot connection or joint configuration. SDK runtime is provided by the existing nero_vr environment."
+}

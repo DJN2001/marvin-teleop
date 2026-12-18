@@ -1,0 +1,41 @@
+{
+  "brand": "Tianji",
+  "model": "Marvin M6S CCS-696",
+  "arm": "B",
+  "arm_side": "right",
+  "dof": 7,
+  "status": "sdk_integrated_untested_on_hardware",
+  "dh_convention": "modified (Craig): T_i = Rx(alpha) Tx(a) Rz(theta+q) Tz(d); then the flange row with q = 0",
+  "dh_alpha_a_d_theta": [
+    [0, 0, 174.5, 0],
+    [90, 0, 0, 0],
+    [-90, 0, 287, 0],
+    [90, 18, 0, 180],
+    [90, 18, 314, 180],
+    [90, 0, 0, 90],
+    [90, 0, 0, 90]
+  ],
+  "flange_alpha_a_d_theta": [90, 0, 95, 90],
+  "joint_limits_deg": [[-170, 170], [-120, 120], [-170, 170], [-145, 60], [-170, 170], [-60, 60], [-90, 90]],
+  "reach_geometry": {"shoulder_frame": 2, "wrist_frame": 6, "elbow_joint": 3},
+  "sdk": {
+    "version": 100343014,
+    "directory": "vendor/marvin_sdk_100343014",
+    "module": "fx_robot.py",
+    "library": "libMarvinSDK.so",
+    "module_sha256": "fae947726ca67f9b5ea644710e12154c508015bc4534db9803048d323fc11a3d",
+    "library_sha256": "ac80fb5e30963bbede64bc5d0e6d866cb33e2b753de632acfb62e85ae1256492",
+    "min_controller_version": 100343000
+  },
+  "connection": {
+    "robot_ip": "192.168.1.190",
+    "expected_robot_type": 1017,
+    "expected_controller_version": 100343024
+  },
+  "tool": {
+    "kine_xyzabc": [0, 0, 0, 0, 0, 0],
+    "dyn_m_mcp_inertia": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+  },
+  "nameplate": "Marvin M6S CCS-696 dual arm, SN 67C0076B269 / 66C0160B268, made 2026-09-18; Tianji controller box (Yanyu STX-R19E board)",
+  "note": "DH, limits and type were read from the controller on 2026-11-04 (R.A1.* for arm B; identical to R.A0.* and to CommonConfig/ccs_m6_40.MvKDCfg), lengths in mm, angles in degrees. The modified-DH chain matched the SDK libKine within 0.0005 deg on 13 poses. Arm B is the right arm by the SDK convention (A = left); confirm on site at the first motion. Base frame of arm B: X forward, Y up, Z out to the right (per the Tianji IMU slides), so q = 0 stretches the arm horizontally sideways. No tool is mounted: tool parameters are zero. Control parameters live in config/marvin_speed.yaml."
+}
