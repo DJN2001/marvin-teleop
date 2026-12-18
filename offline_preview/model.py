@@ -93,6 +93,10 @@ class NeroModel:
         origins = np.array([t[:3, 3] for t in transforms[1:]]).T
         return np.vstack([np.cross(axes, transforms[-1][:3, 3:4]-origins, axis=0), axes])
 
+    def ik_bounds(self, seed):
+        """Joint bounds for one IK solve from `seed`: the soft limits. Subclasses may narrow them around the seed."""
+        return self.lower, self.upper
+
     def pose_errors(self, q, target):
         pose = self.fk(q)
         return (float(np.linalg.norm(pose.position-target.position)),
@@ -120,6 +124,7 @@ class NeroModel:
         solver = self.config.get('ik_solver', {})
         regularization = solver.get('seed_regularization_weight', 0.0001)
         dof = seed.size
+        lower, upper = self.ik_bounds(seed)
 
         def solve(rotation_weight):
             cache = {}
@@ -147,7 +152,7 @@ class NeroModel:
                 jac[6:] = regularization*np.eye(dof)
                 return jac
 
-            return least_squares(residual, seed, jac=jacobian, bounds=(self.lower, self.upper),
+            return least_squares(residual, seed, jac=jacobian, bounds=(lower, upper),
                                  max_nfev=solver.get('max_nfev', 45), ftol=solver.get('ftol', 1e-8),
                                  xtol=solver.get('xtol', 1e-8), gtol=solver.get('gtol', 1e-8))
 
@@ -172,7 +177,7 @@ class NeroModel:
         if success and posture is not None and posture_gain > 0:
             jacobian = self.geometric_jacobian(self.chain(q))
             null_step = (np.eye(dof)-np.linalg.pinv(jacobian, rcond=solver.get('posture_pinv_rcond', 1e-3)) @ jacobian) @ (np.asarray(posture)-q)
-            candidate = np.clip(q+posture_gain*null_step, self.lower, self.upper)
+            candidate = np.clip(q+posture_gain*null_step, lower, upper)
             errors = self.pose_errors(candidate, target)
             # A finite null-space step can change the flange pose. In particular, accepting a
             # compromise must not let the later elbow correction bypass its position or total

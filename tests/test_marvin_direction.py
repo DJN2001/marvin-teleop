@@ -47,18 +47,20 @@ class DirectionTests(unittest.TestCase):
         self.assertEqual(MarvinModel().config['controller_to_robot'], [[0, 0, -1], [0, 1, 0], [1, 0, 0]])
 
     def test_right_left_up_down_forward_back_follow_the_expected_base_axes(self):
-        # A 2 mm hand step is exactly 2 mm of target (filter off, scale 1.0).
+        # A 2 mm hand step is exactly translation_scale x 2 mm of target (filter off; scale 1.2 since 2026-12-18).
         cases = (('right', [.002, 0, 0], [0, 0, .002]), ('left', [-.002, 0, 0], [0, 0, -.002]),
                  ('up', [0, .002, 0], [0, .002, 0]), ('down', [0, -.002, 0], [0, -.002, 0]),
                  ('forward', [0, 0, -.002], [.002, 0, 0]), ('back', [0, 0, .002], [-.002, 0, 0]))
         for yaw in (0, 37, -90, 179):
             for name, hand_step, expected in cases:
                 with self.subTest(yaw=yaw, direction=name):
-                    _, step, anchor = self.start(yaw)
+                    session, step, anchor = self.start(yaw)
+                    scale = session.controller.inner.config['translation_scale']
                     # Turning the head after gripping must not change the locked axes.
                     _, moved = step(2, delta=hand_step, head_after=yaw+53)
                     self.assertEqual(moved['state'], 'FOLLOWING', moved['reason'])
-                    np.testing.assert_allclose(np.asarray(moved['target_m'])-anchor['target_m'], expected, atol=1e-12)
+                    np.testing.assert_allclose(np.asarray(moved['target_m'])-anchor['target_m'],
+                                               scale*np.asarray(expected), atol=1e-12)
 
     def test_wrist_rotation_uses_the_same_axes(self):
         for yaw in (0, 37):
@@ -80,7 +82,8 @@ class DirectionTests(unittest.TestCase):
         np.testing.assert_allclose(stationary['target_m'], pose.position, atol=1e-12)
 
     def test_ten_centimetres_each_way_from_home_is_reachable_within_the_box_and_limits(self):
-        # 10 cm in 2.5 s (0.04 m/s, well below the 0.2 m/s cap), then hold: no IK failure, no latch.
+        # 10 cm of hand in 2.5 s (0.04 m/s, well below the cap), then hold: no IK failure, no latch.
+        # The flange moves translation_scale x 10 cm (12 cm at 1.2).
         for name, hand_step, axis, sign in (('right', [1, 0, 0], 2, 1), ('left', [-1, 0, 0], 2, -1),
                                             ('up', [0, 1, 0], 1, 1), ('down', [0, -1, 0], 1, -1),
                                             ('forward', [0, 0, -1], 0, 1), ('back', [0, 0, 1], 0, -1)):
@@ -97,7 +100,7 @@ class DirectionTests(unittest.TestCase):
                     previous = q.copy()
                 self.assertEqual(states, {'FOLLOWING'}, (name, states, state['reason']))
                 moved = model.fk(session.q).position-start
-                self.assertAlmostEqual(moved[axis], sign*.10, delta=2e-3)
+                self.assertAlmostEqual(moved[axis], sign*.10*session.controller.inner.config['translation_scale'], delta=2e-3)
                 other = np.delete(moved, axis)
                 self.assertLess(np.max(np.abs(other)), 5e-3)
                 self.assertLessEqual(worst_speed, model.config['max_joint_speed_rad_s']+1e-6)

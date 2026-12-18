@@ -15,7 +15,7 @@ bash read_marvin_log.sh                         # 读运行日志
 ```
 
 `python` 指 `env -u PYTHONPATH /home/robot/miniforge3/envs/nero_vr/bin/python`（CPython 3.10，numpy / scipy / PyYAML，见 requirements.txt）。
-PICO 数据服务见 [README_PICO.md](README_PICO.md)。夹爪需要 pyserial（`nero_vr` 环境里还没装：`pip install pyserial`）。
+PICO 数据服务见 [README_PICO.md](README_PICO.md)；头显用 USB 线代替 Wi-Fi：`bash pico_adb.sh`（见 README_PICO.md 末尾）。夹爪需要 pyserial（`nero_vr` 环境里还没装：`pip install pyserial`）。
 
 ## 手柄按键
 

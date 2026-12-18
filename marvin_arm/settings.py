@@ -67,7 +67,7 @@ def validate_settings(settings):
                 'feedback_timeout_s', 'home_tolerance_deg', 'home_timeout_s',
                 'model_position_tolerance_m', 'model_rotation_tolerance_rad')
     others = ('soft_margin_deg', 'grip_on', 'grip_off', 'workspace_half_width_m', 'max_tracking_error_rad',
-              'home_settle_timeout_s', 'hold_on_ik_failure', 'posture_gain', 'ik_compromise',
+              'home_settle_timeout_s', 'hold_on_ik_failure', 'posture_gain', 'elbow_guard', 'ik_compromise',
               'home_speed_ratio', 'home_max_joint_acceleration_rad_s2', 'home_minimum_duration_s',
               'reach_limit', 'stall_extrapolation_s', 'stall_extrapolation_min_gap_s',
               'home_offset_correction_max_deg', 'max_controller_speed_m_s', 'max_torque_fraction',
@@ -108,6 +108,11 @@ def validate_settings(settings):
             raise ValueError('teleop.reach_limit.start_ratio must be smaller than max_ratio')
         _number(reach['slack_m'], 'teleop.reach_limit.slack_m', maximum=0.2, nullable=True)
         _number(reach['wall_smoothing'], 'teleop.reach_limit.wall_smoothing', maximum=0.95, nullable=True)
+    elbow = teleop['elbow_guard']
+    if elbow is not None:
+        _keys(elbow, ('straight_margin_deg', 'elbow_down_gain'), 'teleop.elbow_guard')
+        _number(elbow['straight_margin_deg'], 'teleop.elbow_guard.straight_margin_deg', maximum=30, nullable=True)
+        _number(elbow['elbow_down_gain'], 'teleop.elbow_guard.elbow_down_gain', maximum=1)
     if 1 / teleop['rate_hz'] > teleop['max_step_interval_s']:
         raise ValueError('teleop.max_step_interval_s must cover one control period')
     if teleop['max_limit_dt_s'] > teleop['max_step_interval_s']:
@@ -198,11 +203,6 @@ def validate_settings(settings):
     _number(gripper['home_rpm'], 'gripper.home_rpm', maximum=200, positive=True)
     for key in ('move_current_a', 'grip_current_a', 'home_current_a'):
         _number(gripper[key], f'gripper.{key}', maximum=3, positive=True)
-    solver = settings['ik_solver']
-    _keys(solver, ('max_nfev', 'exact_rotation_weight', 'seed_regularization_weight',
-                   'ftol', 'xtol', 'gtol', 'posture_pinv_rcond'), 'ik_solver')
-    _number(solver['max_nfev'], 'ik_solver.max_nfev', integer=True, positive=True)
-    for key in ('exact_rotation_weight', 'seed_regularization_weight'):
     # The two grippers carry different fixtures: any of the per-gripper values may be overridden for one arm.
     _keys(gripper['per_arm'], ('A', 'B'), 'gripper.per_arm')
     limits = {'travel_deg': (360, 0), 'speed_rpm': (1000, 0), 'home_rpm': (200, 0),
@@ -214,6 +214,11 @@ def validate_settings(settings):
             raise ValueError(f'gripper.per_arm.{arm} must be null or a mapping of {sorted(limits)}')
         for key, value in override.items():
             _number(value, f'gripper.per_arm.{arm}.{key}', maximum=limits[key][0], positive=True)
+    solver = settings['ik_solver']
+    _keys(solver, ('max_nfev', 'exact_rotation_weight', 'seed_regularization_weight',
+                   'ftol', 'xtol', 'gtol', 'posture_pinv_rcond'), 'ik_solver')
+    _number(solver['max_nfev'], 'ik_solver.max_nfev', integer=True, positive=True)
+    for key in ('exact_rotation_weight', 'seed_regularization_weight'):
         _number(solver[key], f'ik_solver.{key}')
     if (compromise is not None and compromise['enabled']
             and compromise['rotation_weight'] >= solver['exact_rotation_weight']):

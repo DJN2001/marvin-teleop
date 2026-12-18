@@ -71,6 +71,7 @@ class MarvinModel(NeroModel):
         reach_geometry; null leaves self.reach None, which turns teleop.reach_limit off.
         """
         geometry = self.profile.get('reach_geometry')
+        self.elbow = None
         if geometry is None:
             self.reach = None
             return
@@ -88,6 +89,69 @@ class MarvinModel(NeroModel):
         best = minimize_scalar(lambda angle: -distance(angle), bounds=(self.lower[elbow], self.upper[elbow]),
                                method='bounded', options={'xatol': 1e-7})
         self.reach = (shoulder, offset, float(distance(best.x)))
+        # (elbow joint index, straight-elbow angle, side the home bends to: -1 below the straight angle, +1 above).
+        # On the CCS the elbow is straight at J4 = -6.6 deg (the 18 mm offsets) and home bends to -90.
+        straight = float(best.x)
+        self.elbow = (elbow, straight, -1.0 if self.home[elbow] < straight else 1.0)
+
+    def ik_bounds(self, seed):
+        """Soft limits, with the elbow kept on the bent side of straight (teleop.elbow_guard).
+
+        At the straight elbow the reach has its maximum, so the elbow joint has no first-order effect on
+        the radial distance. Pulling the hand back from there, the local IK picked a side by chance and
+        often folded J4 the wrong way (offline: 66 of 80 retractions ran J4 to +57 deg, its soft limit).
+        The bound stays straight_margin_deg short of straight on the side home bends to. A seed already
+        past it (the arm was put there some other way) bounds the solve at the seed: it can only come back.
+        """
+        guard = self.config.get('elbow_guard')
+        if not guard or guard.get('straight_margin_deg') is None or getattr(self, 'elbow', None) is None:
+            return self.lower, self.upper
+        joint, straight, side = self.elbow
+        edge = straight+side*np.deg2rad(guard['straight_margin_deg'])
+        lower, upper = self.lower.copy(), self.upper.copy()
+        if side < 0:
+            upper[joint] = max(min(upper[joint], edge), seed[joint])
+        else:
+            lower[joint] = min(max(lower[joint], edge), seed[joint])
+        return lower, upper
+
+    ELBOW_DOWN_MAX_STEP_RAD = np.deg2rad(0.2)   # largest joint change of one elbow-down step (20 deg/s at 100 Hz)
+
+    def ik(self, target, seed, posture=None, posture_gain=0.0, compromise=None, rotation_reference=None):
+        """The inherited IK, then one small null-space step that lowers the elbow (teleop.elbow_guard.elbow_down_gain).
+
+        A 7-axis arm can swing its elbow about the shoulder-wrist line without moving the flange. Straight, that
+        swing is undefined, so after pulling back the elbow could come out pointing up. A person's elbow hangs
+        down: each solve moves the elbow along the arm's own down direction inside the null space of the flange
+        Jacobian. Home is already the lowest elbow for its flange pose (the step is zero there). The step shrinks
+        to nothing as the arm straightens (the elbow sits on the line) and is kept only if the flange pose still
+        passes the exact IK tolerances; compromised solves are left as they are.
+        """
+        result = super().ik(target, seed, posture, posture_gain, compromise, rotation_reference)
+        gain = (self.config.get('elbow_guard') or {}).get('elbow_down_gain')
+        if not gain or not result.success or result.compromised or getattr(self, 'elbow', None) is None:
+            return result
+        joint = self.elbow[0]
+        transforms = self.chain(result.q)
+        jacobian = self.geometric_jacobian(transforms)
+        down, elbow = np.array([0.0, -self.up_sign, 0.0]), transforms[joint+1][:3, 3]
+        gradient = np.zeros(self.dof)
+        for i in range(joint):
+            axis, origin = transforms[i+1][:3, 2], transforms[i+1][:3, 3]
+            gradient[i] = down @ np.cross(axis, elbow-origin)
+        pinv = np.linalg.pinv(jacobian, rcond=self.config.get('ik_solver', {}).get('posture_pinv_rcond', 1e-3))
+        step = gain*(np.eye(self.dof)-pinv @ jacobian) @ gradient
+        largest = np.max(np.abs(step))
+        if largest < 1e-9:
+            return result
+        step *= min(1.0, self.ELBOW_DOWN_MAX_STEP_RAD/largest)
+        lower, upper = self.ik_bounds(np.asarray(seed, dtype=float))
+        candidate = np.clip(result.q+step, lower, upper)
+        position_error, rotation_error = self.pose_errors(candidate, target)
+        if (self.valid_q(candidate) and position_error <= self.config['ik_position_tolerance_m']
+                and rotation_error <= self.config['ik_rotation_tolerance_rad']):
+            result.q, result.position_error_m, result.rotation_error_rad = candidate, position_error, rotation_error
+        return result
 
     def path_extremes(self, start, goal, samples=41):
         """Along the straight joint-space path start -> goal: (dip, closest).

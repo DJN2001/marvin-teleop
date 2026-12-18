@@ -46,3 +46,19 @@ PICO 参考预览则使用 `pico_vr.preview`，轨迹写入 `artifacts/pico/*-tr
 SDK 返回全零手柄位姿按未追踪处理、时间戳作为新鲜度依据等假设沿用原工程，尚需真实 PICO 验证。
 
 新工程目录、文件来源和后续机械臂接入说明见 [README.md](README.md)。
+
+## 用 USB 线连头显（adb，代替 Wi-Fi）
+
+PC 服务（`/opt/apps/roboticsservice`）在本机监听 TCP 63901，头显上的 XRoboToolkit 客户端连它发送位姿；
+Python 端（`pico_vr/xr_source.py`）只连本机 PC 服务 `127.0.0.1:60061`，与头显怎么连无关，不用改。
+
+```bash
+bash pico_adb.sh          # adb reverse tcp:63901 tcp:63901，并检查头显上 127.0.0.1:63901 能否连到 PC 服务
+bash pico_adb.sh status   # 设备、隧道、PC 服务，以及头显当前是经 USB 还是经网络连上的
+bash pico_adb.sh off      # 拆掉隧道
+```
+
+然后在头显的 XRoboToolkit 里把 PC 地址填 `127.0.0.1` 并重新连接；`status` 显示“经 USB”才算切换成功。
+前提：头显已开 USB 调试并授权本机（`adb devices` 显示 `device`）。拔线、头显重启或 adb 服务重启后要重新运行。
+2026-12-18 本机：PICO 4 Ultra（A9210，序列号 PA921DMGJ8290395G），客户端 com.xrobotoolkit.client 1.1.1；
+隧道已验证能通，**客户端改填 127.0.0.1 后的实际数据流还没验证**（当时它仍经 Wi-Fi 192.168.1.2 连着）。

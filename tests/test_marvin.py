@@ -1176,7 +1176,8 @@ class SettingsTests(unittest.TestCase):
         settings = load_settings()
         self.assertEqual(len(settings['robot_pose']['home_deg']), 7)
         self.assertEqual(settings['teleop']['rate_hz'], 100)
-        self.assertEqual(settings['teleop']['reach_limit']['start_ratio'], .91)
+        self.assertEqual(settings['teleop']['reach_limit']['start_ratio'], .96)   # arm may straighten (user, 2026-12-18)
+        self.assertEqual(settings['teleop']['translation_scale'], 1.2)              # 1:1.2 (user, 2026-12-18)
         self.assertTrue(settings['runtime']['auto_home'])          # every start homes the arms (user request, 2026-11-05)
         self.assertTrue(settings['runtime']['auto_home_left_arm'])
         self.assertEqual(settings['robot_pose']['left_home_deg'], [90, -90, -90, -90, 0, 0, 0])
@@ -1617,7 +1618,7 @@ class LeftTeleopTests(unittest.TestCase):
         self.assertGreater(np.max(np.abs(right.q-left.q)), 0.5)
 
     def test_each_hand_direction_moves_the_left_flange_the_expected_way_in_the_left_base(self):
-        # forward -> +X, right -> -Z, up -> -Y of the LEFT base; a 2 mm hand step is exactly 2 mm of target.
+        # forward -> +X, right -> -Z, up -> -Y of the LEFT base; a 2 mm hand step is exactly translation_scale x 2 mm of target.
         for name, step, expected in (('forward', [0, 0, -.002], [.002, 0, 0]), ('back', [0, 0, .002], [-.002, 0, 0]),
                                      ('right', [.002, 0, 0], [0, 0, -.002]), ('left', [-.002, 0, 0], [0, 0, .002]),
                                      ('up', [0, .002, 0], [0, -.002, 0]), ('down', [0, -.002, 0], [0, .002, 0])):
@@ -1627,7 +1628,8 @@ class LeftTeleopTests(unittest.TestCase):
                 left.step(ControllerFrame(1, 0.0, origin.tolist(), [0, 0, 0, 1], 0.0, connected=True, tracking_valid=True), HEAD, 0.0)
                 _, anchor = left.step(ControllerFrame(2, STEP_S, origin.tolist(), [0, 0, 0, 1], 1.0, connected=True, tracking_valid=True), HEAD, STEP_S)
                 _, moved = left.step(ControllerFrame(3, 2*STEP_S, (origin+step).tolist(), [0, 0, 0, 1], 1.0, connected=True, tracking_valid=True), HEAD, 2*STEP_S)
-                np.testing.assert_allclose(np.asarray(moved['target_m'])-anchor['target_m'], expected, atol=1e-12)
+                scale = left.controller.inner.config['translation_scale']
+                np.testing.assert_allclose(np.asarray(moved['target_m'])-anchor['target_m'], scale*np.asarray(expected), atol=1e-12)
 
     def test_the_left_home_is_the_mirror_pose_of_the_right_home(self):
         np.testing.assert_allclose(self.left.fk(self.left.home).position, self.mirror @ self.right.fk(self.right.home).position, atol=1e-9)
@@ -2044,8 +2046,6 @@ class GripperBankTests(unittest.TestCase):
         self.assertEqual(bank.button('B', True), 'open')
         self.assertIsNone(bank.button('A', True))           # not a teleoperated arm here
 
-    def test_validation_rejects_a_shared_address(self):
-        settings = load_settings()
     def test_each_gripper_can_have_its_own_fixture_values(self):
         settings = load_profile()['gripper']
         settings['per_arm'] = {'A': None, 'B': {'travel_deg': 230, 'grip_current_a': 0.9}}
@@ -2067,6 +2067,8 @@ class GripperBankTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 validate_settings(settings)
 
+    def test_validation_rejects_a_shared_address(self):
+        settings = load_settings()
         settings['gripper']['address'] = {'A': 1, 'B': 1}
         with self.assertRaisesRegex(ValueError, 'different addresses'):
             validate_settings(settings)
