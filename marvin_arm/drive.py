@@ -25,7 +25,7 @@ from .left_arm import open_left_channel
 from .control import ArmSession
 from .grip_log import GripLogger
 from .model import MarvinModel, ModelNotProvided
-from .robot import MarvinRobot, close_shielded, describe_state, exit_text
+from .robot import SERVO_TEXT, MarvinRobot, close_shielded, describe_state, exit_text
 from .runtime_io import RuntimeOutput
 from .trace_report import print_report
 from .settings import load_pico_settings
@@ -87,6 +87,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source', choices=['fake', 'pico'], default='fake')
     parser.add_argument('--enable-motion', action='store_true', help='enable the real Marvin arm (no prompt)')
+    parser.add_argument('--servo-mode', choices=('impedance', 'position'), default='impedance',
+                        help='impedance (default): joint impedance, state 3, the arm yields to contact. '
+                             'position: position following, state 1, stiff, holds a heavy load without sagging, does not yield')
     parser.add_argument('--seconds', type=float,
                         help='duration; default runtime.default_run_seconds in marvin_speed.yaml (null = until Ctrl+C)')
     parser.add_argument('--out', type=Path, help='new trace file; existing files are never overwritten')
@@ -104,6 +107,7 @@ def main():
         parser.error('--seconds must be finite and positive')
     if args.enable_motion and args.source != 'pico':
         parser.error('--enable-motion requires --source pico')
+    servo_text = SERVO_TEXT[args.servo_mode]
     home_key = 'A' if pico['side'] == 'right' else 'X'
     hand = '右' if pico['side'] == 'right' else '左'
     period = 1/pico['rate_hz']
@@ -140,11 +144,12 @@ def main():
                                        '请先用 python -m marvin_arm.joint_move --to 把它移回起始姿态附近')
                 announce_enable(model, robot.info, initial_q, other_arm=(
                     '左臂 A 也会同时使能，由左手柄控制（两条臂一起使能、一起停）。' if left_source is not None
-                    else '另一条臂不会收到任何指令。'))
-                print(f'准备使能 Marvin {model.profile["arm"]} 臂（关节阻抗）：按{hand}手柄 {home_key} 回起始位置；'
+                    else '另一条臂不会收到任何指令。'), mode=args.servo_mode)
+                print(f'准备使能 Marvin {model.profile["arm"]} 臂（{servo_text}）：按{hand}手柄 {home_key} 回起始位置；'
                       '按住 Grip 跟随；Ctrl+C 停止，停止时原地保持后下伺服（抱闸）。', flush=True)
                 if left_source is not None:
-                    left = open_left_channel(robot, model.profile, period, left_source)
+                    left = open_left_channel(robot, model.profile, period, left_source,
+                                             **({} if args.servo_mode == 'impedance' else {'servo_mode': args.servo_mode}))
                     # Refuse before anything is enabled: a faulty arm or an unsafe path stops the whole start.
                     problem = left.problem()
                     if problem:
@@ -153,7 +158,7 @@ def main():
                           f'离起始姿态 {left.distance_deg(left.q0):.1f}°，'
                           + ('使能后自动回起始姿态。' if left.auto_home else '使能后原地保持，按 X 才回位。'), flush=True)
                 elif runtime['auto_home_left_arm']:
-                    left = open_companion(robot, model.profile, period)
+                    left = open_companion(robot, model.profile, period)   # home-only helper arm: always joint impedance
                     if left.needed:
                         # Refuse before anything is enabled: an unsafe path or a faulty arm stops the whole start.
                         problem = left.problem()
@@ -199,7 +204,8 @@ def main():
                 if left is not None and left.needed:
                     left.start(time.monotonic())      # the helper arm first: if it fails the teleoperated arm is never enabled
                 # The arm may sit a hair past a soft limit; plan from the limit (the hold itself was sent as measured).
-                session.q = np.clip(np.asarray(robot.enable(period), dtype=float), model.lower, model.upper)
+                enabled_q = robot.enable(period) if args.servo_mode == 'impedance' else robot.enable(period, mode=args.servo_mode)
+                session.q = np.clip(np.asarray(enabled_q, dtype=float), model.lower, model.upper)
                 session.reset_controller()
                 if runtime['auto_home'] and not session.start_home(time.monotonic()):
                     print(session.home_refused or '没有开始自动回位', flush=True)

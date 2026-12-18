@@ -1,12 +1,12 @@
 {
   "created_on": "2026-12-18",
   "source_project": "/home/robot/pico-teleop-marvin",
-  "note": "Teleop-only extraction. Files copied byte-identical, except tests/test_marvin.py (BrakeTests and ProbeTests removed because marvin_arm.brake / servo_probe were not copied), CLAUDE.md and README.md (written new). vendor/ is copied whole (see vendor/marvin_sdk_100343014/SOURCE.md).",
+  "note": "Teleop-only extraction. Files copied byte-identical, except tests/test_marvin.py (ProbeTests removed because servo_probe was not copied; BrakeTests kept; added test_servo_mode_flag_... and test_left_channel_enables_in_the_requested_servo_mode; run_drive harness accepts extra args), CLAUDE.md and README.md (written new). vendor/ is copied whole (see vendor/marvin_sdk_100343014/SOURCE.md). Edited after copying: marvin_arm/drive.py, left_arm.py, joint_move.py (new --servo-mode impedance|position; default behaviour unchanged). marvin_arm/brake.py added.",
   "files_sha256_at_creation": {
     ".env": "eb8d09730d9f895a1b24432ab17efe92d94de7ec0e4cf038afe1b8d0251e9036",
     ".gitignore": "f0936f9b28d92a51221273ca43bc91abc5052ba9c5257df28604abcb7350954f",
-    "CLAUDE.md": "9cc00433cc26071b8321435a7656170547dc99907ea562b4492f2d6d86c55faa",
-    "README.md": "13ea3255b69f3638a6a3cf16740de761ca31f560adddd6ca146c4388d732f883",
+    "CLAUDE.md": "3556bb5c2e8da31cd54db1a82679b70804fbe44f363fb0403731d83f0b92373a",
+    "README.md": "8c2f5b144e1736dffda2b18f3e81ff8f0ebf3010c348abfdcabc67915c78b1c5",
     "README_PICO.md": "5f900b16b8743f63a8e517434a4fe58f9b1f7153fd491bb2798b4edaeab3935e",
     "config/marvin.json": "b054b7f677c1d877be90d8c7593382f838d050427f0d1e451f2faff9473a6dd8",
     "config/marvin_speed.yaml": "229a97966dc79ae9e45fe0863dbae649ef08dd6df1dc8b462cc3b386ad7d6138",
@@ -17,11 +17,11 @@
     "marvin_arm/companion.py": "c15b341669010f4a4e1440d2176ea32558f9b24de012fba48fd42c67ce6dae52",
     "marvin_arm/control.py": "fae08838dc51d98672abdc04489ac88ba74cdc93c27e02fe06f3cdd25ca485de",
     "marvin_arm/diagnose.py": "617449688aa723dd62b3ac3eafd0e809ee87b222c9463307a3d1f3eef2e85bd1",
-    "marvin_arm/drive.py": "d25ef06657ed8d3e584713659c30d5bcc58cb392090814cdc45fad43a75bf6bf",
+    "marvin_arm/drive.py": "4940da242180a4448df8439195acf7cbd04db9f1440f3e4b7b46f5ff6754c900",
     "marvin_arm/grip_log.py": "86838b4b7d9378281ca471e6b05df2b32a2c4091fd58cdeda76671c034a019c6",
     "marvin_arm/inspect.py": "784599c67aba2cf55002474b1226018b9b6dae821bdd6f039da97d5ee46f0f3c",
-    "marvin_arm/joint_move.py": "3d8ea1f7359a082f882003a62e76cc5d887620978c12027b1aa4a043d9efe9b0",
-    "marvin_arm/left_arm.py": "53a2077f19302f10fd5c67fd2a1042f69ba3ecfc60c8394dfdd8e7ef1ef52cf2",
+    "marvin_arm/joint_move.py": "282923ea6f8a0dbcbfde26cd95a4a3be09ad721f530410901cb32c6613ff7251",
+    "marvin_arm/left_arm.py": "1d0fad8f9ecc08b226bbe44a41a5f078cd8493934d68d78f6a8ed0b7f6ee2492",
     "marvin_arm/model.py": "cf3f94a08470daa60bf55f4098cfa72819f2db002c5f48ea54e28d86059179e9",
     "marvin_arm/read_log.py": "9a9716a2a49cf66661749f145eba33c2f3f22da333c919d41feea76e8965db4e",
     "marvin_arm/replay.py": "9fd0bfc37931fb7867cc41ae725811eb06f1124aa682932af3913e5fd16a730b",
@@ -50,11 +50,13 @@
     "templates/page.html": "f35faeb33605f93c61a9cbb70d33fa152a7e8ad34334a687517f17979cb279c2",
     "templates/preview.html": "d4eb62c2a5ba46029b306a36bc6594b23908c7c29f3f55a60e3da92e958009ed",
     "tests/test_joint_move.py": "fdbaafc4cd483cdac14ec791d07e2e102fb15d1f7f92a2c43ad8ddff5ebab145",
-    "tests/test_marvin.py": "37e39887cd793c707c25dc3ac82ed0638474a4e0be8a25a43a1bc01691cfcca6",
+    "tests/test_marvin.py": "806826edd97253ce676ae8f7a3df9a822155959104edaef025355e2de4112a79",
     "tests/test_marvin_direction.py": "f1805f6abd31eb6706005a285a8bc41e059eec283f64037e7b735bcdbb7f14e6",
     "tests/test_marvin_runtime_io.py": "cf7de0992e670e21b2c409f9603a9e508e50ebb528a5230689b15c9eab606de4",
     "tests/test_motion_log.py": "58daf36b20bc8ae8173558269bd291124527e8eeb237bd52810482e14f17518e",
     "tests/test_offline.py": "c726ac5bb823d3fb11b897a7b7c355bf346d07394ec4d902c86696a4008660c4",
-    "tests/test_pico.py": "b01b9305beed8d00da04a12c1e1a21344e5dc1d0ffc5a7e9639f7f828e558a26"
-  }
+    "tests/test_pico.py": "b01b9305beed8d00da04a12c1e1a21344e5dc1d0ffc5a7e9639f7f828e558a26",
+    "marvin_arm/brake.py": "ea8f0322118015c2950866785ce97b50d15f5a83be26a5ecc8fdf2d63f533fc7"
+  },
+  "sha256_note": "hashes are of the files as committed in this project (after the edits listed in note), not of the originals"
 }

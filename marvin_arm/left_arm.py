@@ -29,7 +29,9 @@ class LeftChannel:
     name = '左臂 A'
     home_key = 'X'
 
-    def __init__(self, model, session, source, robot=None, period=0.01, auto_home=True, feedback_every=1, clock=time.monotonic):
+    def __init__(self, model, session, source, robot=None, period=0.01, auto_home=True, feedback_every=1, clock=time.monotonic,
+                 servo_mode='impedance'):
+        self.servo_mode = servo_mode
         self.model, self.session, self.source, self.robot = model, session, source, robot
         self.period, self.auto_home, self.feedback_every, self.clock = period, auto_home, feedback_every, clock
         self.q0 = session.q.copy()          # the measured joints at connect (or the model home offline)
@@ -59,8 +61,9 @@ class LeftChannel:
         return None
 
     def start(self, now):
-        """Enable (hold at the measured joints, then joint impedance); with auto_home also start the home move."""
-        measured = self.robot.enable(self.period)
+        """Enable (hold at the measured joints, then joint impedance or position following); with auto_home also start the home move."""
+        measured = (self.robot.enable(self.period) if self.servo_mode == 'impedance'
+                    else self.robot.enable(self.period, mode=self.servo_mode))
         # The arm may sit a hair past a soft limit; plan from the limit (the hold itself was sent as measured).
         self.session.q = np.clip(np.asarray(measured, dtype=float), self.model.lower, self.model.upper)
         self.session.reset_controller()
@@ -129,7 +132,7 @@ class LeftChannel:
         return f'{self.name}：{exit_text(self.robot)}'
 
 
-def open_left_channel(robot, profile, period, source, clock=time.monotonic):
+def open_left_channel(robot, profile, period, source, clock=time.monotonic, servo_mode='impedance'):
     """The left arm on the right robot's connection (or model-only when robot is None), identity-checked; no changes."""
     lprofile = left_profile(profile)
     model = MarvinModel(lprofile)
@@ -141,4 +144,4 @@ def open_left_channel(robot, profile, period, source, clock=time.monotonic):
     q0 = other.connect()
     session = ArmSession(model, pico, np.clip(q0, model.lower, model.upper))
     return LeftChannel(model, session, source, other, period, auto_home=runtime['auto_home_left_arm'],
-                       feedback_every=profile['servo']['feedback_every_n_steps'], clock=clock)
+                       feedback_every=profile['servo']['feedback_every_n_steps'], clock=clock, servo_mode=servo_mode)

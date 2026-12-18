@@ -1170,6 +1170,130 @@ class CompanionTests(FakeSdkCase):
         self.assertEqual(self.sdk.log.count(('release',)), 1)
 
 
+class BrakeTests(FakeSdkCase):
+    """python -m marvin_arm.brake: force the brakes open (BRAKx=2) and shut again (BRAKx=1)."""
+
+    def setUp(self):
+        super().setUp()
+        from marvin_arm import brake
+        self.brake, self.said = brake, []
+
+    def backend_for(self, arm='B'):
+        backend = MarvinBackend(self.profile, self.sdk, clock=self.clock, sleep=self.sleep, arm=arm)
+        backend.connect()
+        return backend
+
+    def writes(self):
+        return [entry[1:] for entry in self.sdk.log if entry[0] == 'param']
+
+    def session(self, backend=None, sleep=None, **options):
+        return self.brake.release_session(backend or self.backend_for(), emit=self.said.append, clock=self.clock,
+                                          sleep=sleep or self.sleep, **options)
+
+    def interrupt_after(self, calls):
+        counter = {'n': 0}
+
+        def sleep(seconds):
+            counter['n'] += 1
+            if counter['n'] > calls:
+                raise KeyboardInterrupt
+            self.clock.now += seconds
+        return sleep
+
+    def test_release_opens_the_brakes_then_always_shuts_them_on_ctrl_c(self):
+        self.session(sleep=self.interrupt_after(5+8), wait_s=5)           # 5 countdown sleeps, then a few readout cycles
+        self.assertEqual(self.writes(), [('BRAK1', 2), ('BRAK1', 1)])
+        self.assertEqual(self.sdk.ints['BRAK1'], 1)
+        self.assertEqual([entry for entry in self.sdk.log if entry[0] == 'send'], [])      # no state change, no command
+        text = '\n'.join(self.said)
+        self.assertIn('扶住手臂', text)
+        self.assertIn('166 混合控制模式', text)
+        self.assertIn('已强制松闸', text)
+        self.assertIn('已强制抱闸', text)
+
+    def test_the_left_arm_uses_its_own_brake_parameter(self):
+        self.session(self.backend_for('A'), sleep=self.interrupt_after(3), wait_s=0)
+        self.assertEqual(self.writes(), [('BRAK0', 2), ('BRAK0', 1)])
+
+    def test_ctrl_c_during_the_countdown_sends_nothing(self):
+        opened = self.session(sleep=self.interrupt_after(2), wait_s=5)
+        self.assertFalse(opened)
+        self.assertEqual(self.writes(), [])
+        self.assertIn('已取消', '\n'.join(self.said))
+
+    def test_release_is_refused_for_an_enabled_arm_or_one_with_an_error_and_nothing_is_written(self):
+        for state, error in ((3, 0), (100, 13), (100, 6), (4, 0)):
+            with self.subTest(state=state, error=error):
+                self.sdk.states[1].update(cur_state=state, err_code=error)
+                with self.assertRaises(RuntimeError) as raised:
+                    self.session(wait_s=0)
+                self.assertIn('不能强制松闸', str(raised.exception))
+        self.assertEqual(self.writes(), [])
+
+    def test_the_session_ends_by_shutting_the_brakes_after_the_time_limit(self):
+        self.session(seconds=2.0, wait_s=0)
+        self.assertEqual(self.writes(), [('BRAK1', 2), ('BRAK1', 1)])
+
+    def test_a_lost_connection_ends_the_session_with_a_hold_attempt(self):
+        backend = self.backend_for()
+        calls = {'n': 0}
+        original = backend._fresh
+
+        def flaky():
+            calls['n'] += 1
+            if calls['n'] > 2:
+                raise RuntimeError('控制器数据帧 1.000 s 未更新，判定通信中断')
+            return original()
+        backend._fresh = flaky
+        self.session(backend, wait_s=0)
+        self.assertEqual(self.writes(), [('BRAK1', 2), ('BRAK1', 1)])
+        self.assertIn('连续读不到', '\n'.join(self.said))
+
+    def test_a_failed_hold_is_reported_loudly(self):
+        backend = self.backend_for()
+        original = backend.set_parameter
+
+        def failing(name, value):
+            if value == 1:
+                raise RuntimeError('设置控制器参数 BRAK1 失败（返回 -1）')
+            return original(name, value)
+        backend.set_parameter = failing
+        self.session(backend, seconds=1.0, wait_s=0)
+        text = '\n'.join(self.said)
+        self.assertIn('抱闸失败', text)
+        self.assertIn('立刻扶住手臂', text)
+
+    def test_a_readback_that_does_not_match_is_a_warning_not_a_stop(self):
+        self.sdk.ignore_param_writes = True
+        self.session(seconds=1.0, wait_s=0)
+        self.assertEqual(self.writes(), [('BRAK1', 2), ('BRAK1', 1)])      # still releases, still holds
+        self.assertIn('读回 0', '\n'.join(self.said))
+
+    def test_the_readout_marks_joints_near_the_controller_limit(self):
+        self.sdk.joints[1] = [168.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+        self.session(sleep=self.interrupt_after(2), wait_s=0)
+        self.assertTrue(any('J1   168.0°!' in line for line in self.said))
+
+    def test_hold_forces_the_brakes_in_state_0_or_error_and_refuses_an_enabled_arm(self):
+        self.brake.hold_now(self.backend_for(), self.said.append, self.clock, self.sleep)
+        self.assertEqual(self.writes(), [('BRAK1', 1)])
+        self.sdk.states[1].update(cur_state=100, err_code=13)
+        self.brake.hold_now(self.backend_for(), self.said.append, self.clock, self.sleep)
+        self.assertEqual(self.writes(), [('BRAK1', 1), ('BRAK1', 1)])
+        self.sdk.states[1].update(cur_state=3, err_code=0)
+        with self.assertRaises(RuntimeError) as raised:
+            self.brake.hold_now(self.backend_for(), self.said.append, self.clock, self.sleep)
+        self.assertIn('servo_off', str(raised.exception))
+        self.assertEqual(len(self.writes()), 2)
+
+    def test_a_negative_controller_return_is_an_error(self):
+        self.sdk.param_result = -1
+        with self.assertRaises(RuntimeError):
+            self.brake.hold_now(self.backend_for(), self.said.append, self.clock, self.sleep)
+
+
+
+
 class SettingsTests(unittest.TestCase):
     def test_shipped_yaml_loads(self):
         settings = load_settings()
@@ -1380,7 +1504,7 @@ class DriveHarness(unittest.TestCase):
 
     teleop_left = False        # the tests below this class's helpers drive the left arm as home-only (the old mode)
 
-    def run_drive(self, seconds='0.5', source=None, left=None, left_source=None, backend_class=CountingBackend):
+    def run_drive(self, seconds='0.5', source=None, left=None, left_source=None, backend_class=CountingBackend, extra=()):
         model = MarvinModel()
         model.profile['runtime']['teleop_left_arm'] = self.teleop_left
         backend = backend_class(model.home)
@@ -1391,12 +1515,12 @@ class DriveHarness(unittest.TestCase):
                 patch.object(drive, 'MarvinRobot', lambda m: MarvinRobot(m, backend)), \
                 patch.object(drive, 'open_companion', lambda robot, profile, period: left), \
                 patch.object(drive, 'open_second_source', lambda first, side, timeout: left_source or IdleSource()), \
-                patch.object(drive, 'open_left_channel', lambda robot, profile, period, src: left), \
+                patch.object(drive, 'open_left_channel', lambda robot, profile, period, src, **kw: left), \
                 patch.object(drive, 'open_pico_source', lambda side, timeout: source or IdleSource()), \
                 patch.object(drive, 'remember_log_directory'), \
                 patch('builtins.input', side_effect=AssertionError('no prompt')), \
                 patch.object(sys, 'argv', ['drive', '--source', 'pico', '--enable-motion', *duration,
-                                           '--out', f'{directory}/trace.jsonl', '--log-dir', directory]), \
+                                           '--out', f'{directory}/trace.jsonl', '--log-dir', directory, *extra]), \
                 redirect_stdout(io.StringIO()) as printed:
             try:
                 drive.main()
@@ -1408,7 +1532,22 @@ class DriveHarness(unittest.TestCase):
 
 
 
+class ModeBackend(CountingBackend):
+    def start_servo(self, period, hold, mode='impedance'):
+        self.servo_mode = mode
+        super().start_servo(period, hold)
+
+
 class LoopTests(DriveHarness):
+    def test_servo_mode_flag_selects_position_following_or_impedance(self):
+        _, backend, rows, printed = self.run_drive(backend_class=ModeBackend, extra=['--servo-mode', 'position'])
+        self.assertEqual(backend.servo_mode, 'position')
+        self.assertIn('即将进入位置模式', printed)
+        self.assertGreater(len(rows), 20)
+        _, backend, rows, printed = self.run_drive(backend_class=ModeBackend)
+        self.assertEqual(backend.servo_mode, 'impedance')
+        self.assertIn('即将进入关节阻抗', printed)
+
     def test_enable_motion_enables_without_a_prompt(self):
         # The ENABLE prompt was removed on 2026-11-04; input() would raise in this test.
         _, backend, rows, printed = self.run_drive()
@@ -1499,6 +1638,17 @@ class LeftArmStartTests(DriveHarness):
 
 
 class LeftTeleopTests(unittest.TestCase):
+    def test_left_channel_enables_in_the_requested_servo_mode(self):
+        class Stub:
+            def __init__(self): self.calls = []
+            def enable(self, period, **kw): self.calls.append(kw); return MarvinModel().home
+        for mode, expected in (('impedance', {}), ('position', {'mode': 'position'})):
+            model = MarvinModel(left_profile(load_profile()))
+            channel = LeftChannel(model, ArmSession(model, load_pico_settings(left_profile(load_profile()))), None,
+                                  Stub(), auto_home=False, servo_mode=mode)
+            channel.start(0.0)
+            self.assertEqual(channel.robot.calls, [expected])
+
     """The left arm A teleoperated by the left controller: model, direction matrix, mirror of the right arm."""
 
     def setUp(self):

@@ -1,14 +1,15 @@
 # marvin-teleop
 
 PICO VR 手柄遥操作天机 Marvin M6S CCS-696 双臂：**右手柄→右臂（B），左手柄→左臂（A）**。
-从 `/home/robot/pico-teleop-marvin`（2026-12-18）**只摘出遥操相关部分**：哑铃动作、负载辨识、松/抱闸、网页面板、探测脚本都没带过来。
+从 `/home/robot/pico-teleop-marvin`（2026-12-18）**只摘出遥操相关部分**：哑铃动作、负载辨识、网页面板、探测脚本都没带过来；连接、使能、下伺服、松/抱闸（`brake.py`）和阻抗/位置两种遥操模式都带了。
 本工程是独立的拷贝，不 import 原工程；两边各自演进，原工程的 `CLAUDE.md` 里有更多现场历史（左臂 J7、负载辨识、哑铃等）。
 机器和环境见 `~/.claude/CLAUDE.md`。说明见 [README.md](README.md)。
 
 ## 会让真机动或改变手臂状态的命令：未经用户明确要求不要运行
 
-- `bash run_marvin.sh --source pico --enable-motion`：**程序自己使能**（状态 3、关节阻抗），没有确认提示。
-- `python -m marvin_arm.joint_move --to ... [--arm A|B]`：使能并动（回起始姿态用）。
+- `bash run_marvin.sh --source pico --enable-motion [--servo-mode impedance|position]`：**程序自己使能**，没有确认提示。默认 `impedance`（状态 3、关节阻抗，碰到东西会让开）；`position`（状态 1、位置模式，刚性跟随、负重不下垂、碰到东西不让开，不写阻抗参数）。两条臂用同一种模式；只回位不遥操的左臂（`auto_home_left_arm` 的 companion）始终是阻抗。位置模式的遥操没在真机上跑过（原工程只有哑铃动作和脚本在真机上用过位置模式）。
+- `python -m marvin_arm.joint_move --to ... [--arm A|B] [--servo-mode impedance|position]`：使能并动（回起始姿态用）。
+- `python -m marvin_arm.brake release [--arm A|B]`：**强制松闸**（BRAKx=2），手臂失去保持力会在重力下掉下来，只在用户明确要求、并说明已扶住手臂时运行；倒计时 5 s 内 Ctrl+C 取消；之后保持连接并显示关节读数，Ctrl+C / 到 `--seconds` / 读不到数据都会强制抱闸（BRAKx=1）。`brake hold`：立刻强制抱闸。只在状态 0 且无错误时松闸；进程被强杀闸可能一直开着，要立刻 `brake hold`。真机上还没跑过，读回值是否与写入一致没验证；MarvinPlatform 要求松/抱闸前确认伺服参数是 166 混合控制模式，程序检查不了。
 - `python -m marvin_arm.servo_off`：先原地保持、再切状态 0，仍会向控制器发指令。
 
 不会动手臂：`bash run_marvin.sh`（模拟）、`--source pico --seconds N`（不带 `--enable-motion`，离线预览）、
