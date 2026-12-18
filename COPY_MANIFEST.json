@@ -5,7 +5,7 @@
   "files_sha256_at_creation": {
     ".env": "eb8d09730d9f895a1b24432ab17efe92d94de7ec0e4cf038afe1b8d0251e9036",
     ".gitignore": "f0936f9b28d92a51221273ca43bc91abc5052ba9c5257df28604abcb7350954f",
-    "CLAUDE.md": "4c32001866edd018f60e443a61ad8ab5ab7f9084221bb6464b4aba20ac24fc86",
+    "CLAUDE.md": "9cc00433cc26071b8321435a7656170547dc99907ea562b4492f2d6d86c55faa",
     "README.md": "13ea3255b69f3638a6a3cf16740de761ca31f560adddd6ca146c4388d732f883",
     "README_PICO.md": "5f900b16b8743f63a8e517434a4fe58f9b1f7153fd491bb2798b4edaeab3935e",
     "config/marvin.json": "b054b7f677c1d877be90d8c7593382f838d050427f0d1e451f2faff9473a6dd8",
