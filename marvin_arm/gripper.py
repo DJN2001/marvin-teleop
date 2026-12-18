@@ -94,7 +94,7 @@ class GripperBank:
     def _gripper(self, lz, arm, address):
         s = self.values(arm)
         gripper = lz.Gripper(self.bus, address, travel_deg=s['travel_deg'], speed_rpm=s['speed_rpm'],
-                             move_current=s['move_current_a'], grip_current=s['grip_current_a'])
+                             move_current=s['move_current_a'], grip_current=s['grip_current_a'], acc_rpm_s=s['acc_rpm_s'])
         gripper.home_current, gripper.home_rpm = s['home_current_a'], s['home_rpm']
         return gripper
 

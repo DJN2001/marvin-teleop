@@ -2060,6 +2060,24 @@ class GripperBankTests(unittest.TestCase):
         self.assertEqual((built[2]['travel_deg'], built[2]['grip_current']), (230, 0.9))
         self.assertEqual(built[1]['travel_deg'], settings['travel_deg'])
 
+    def test_the_grippers_move_with_an_acceleration_ramp(self):
+        # Without one, opening from closed tripped the driver's fault bit at half travel on 10/10 tries (2026-12-18)
+        # and the stuck fault made every later button press do nothing.
+        settings = load_profile()['gripper']
+        self.assertEqual(settings['acc_rpm_s'], 1500)
+        built = {}
+        lz = SimpleNamespace(Gripper=lambda bus, address, **kw: built.setdefault(address, kw) and SimpleNamespace(**kw))
+        GripperBank(settings, ('B', 'A'))._gripper(lz, 'B', 2)
+        self.assertEqual(built[2]['acc_rpm_s'], 1500)
+        for bad in (0, -5, 'fast', 1e9):
+            broken = load_settings()
+            broken['gripper']['acc_rpm_s'] = bad
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                validate_settings(broken)
+        ok = load_settings()
+        ok['gripper']['acc_rpm_s'] = None
+        validate_settings(ok)
+
     def test_validation_rejects_a_bad_per_arm_override(self):
         for bad in ({'travel_deg': -5}, {'colour': 1}, 'wide'):
             settings = load_settings()

@@ -188,7 +188,7 @@ def validate_settings(settings):
     # LZ two-finger grippers on one RS485 port (marvin_arm/gripper.py).
     gripper = settings['gripper']
     _keys(gripper, ('enabled', 'port', 'baudrate', 'address', 'travel_deg', 'speed_rpm', 'move_current_a',
-                    'grip_current_a', 'home_current_a', 'home_rpm', 'per_arm'), 'gripper')
+                    'grip_current_a', 'home_current_a', 'home_rpm', 'acc_rpm_s', 'per_arm'), 'gripper')
     _boolean(gripper['enabled'], 'gripper.enabled')
     if not isinstance(gripper['port'], str) or not gripper['port']:
         raise ValueError('gripper.port must be a serial device path such as /dev/ttyUSB0')
@@ -201,11 +201,12 @@ def validate_settings(settings):
     _number(gripper['travel_deg'], 'gripper.travel_deg', maximum=360, positive=True)
     _number(gripper['speed_rpm'], 'gripper.speed_rpm', maximum=1000, positive=True)
     _number(gripper['home_rpm'], 'gripper.home_rpm', maximum=200, positive=True)
+    _number(gripper['acc_rpm_s'], 'gripper.acc_rpm_s', maximum=20000, positive=True, nullable=True)
     for key in ('move_current_a', 'grip_current_a', 'home_current_a'):
         _number(gripper[key], f'gripper.{key}', maximum=3, positive=True)
     # The two grippers carry different fixtures: any of the per-gripper values may be overridden for one arm.
     _keys(gripper['per_arm'], ('A', 'B'), 'gripper.per_arm')
-    limits = {'travel_deg': (360, 0), 'speed_rpm': (1000, 0), 'home_rpm': (200, 0),
+    limits = {'travel_deg': (360, 0), 'speed_rpm': (1000, 0), 'home_rpm': (200, 0), 'acc_rpm_s': (20000, 0),
               'move_current_a': (3, 0), 'grip_current_a': (3, 0), 'home_current_a': (3, 0)}
     for arm, override in gripper['per_arm'].items():
         if override is None:
