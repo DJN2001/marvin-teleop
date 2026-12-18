@@ -130,6 +130,16 @@ class GripperBank:
             self.commands.put((arm, action))
         return action
 
+    def command(self, arm, action):
+        """Close or open one gripper from a program (the replay), as a button press does. False for an arm not in this bank."""
+        if arm not in self.closed or action not in ('close', 'open'):
+            return False
+        with self.lock:
+            self.closed[arm] = action == 'close'
+        if self.live:
+            self.commands.put((arm, action))
+        return True
+
     def drain(self):
         """Messages from the bus thread since the last call (commands carried out, errors)."""
         out = []

@@ -12,6 +12,8 @@ bash run_marvin.sh --source pico --seconds 30   # 真实 PICO，离线预览（�
 bash run_marvin.sh --source pico --enable-motion  # 实机遥操（关节阻抗）：先夹爪回零，再使能并动，手放在急停上
 bash run_marvin.sh --source pico --enable-motion --no-gripper  # 不连夹爪
 bash read_marvin_log.sh                         # 读运行日志
+python -m marvin_arm.playback                   # 离线：最近一次实机遥操的回放计划（不动手臂）
+python -m marvin_arm.playback --enable-motion   # 实机回放最近一次遥操路径（会动，夹爪按原时刻开合；--speed 0.5 慢放）
 ```
 
 `python` 指 `env -u PYTHONPATH /home/robot/miniforge3/envs/nero_vr/bin/python`（CPython 3.10，numpy / scipy / PyYAML，见 requirements.txt）。
@@ -48,6 +50,7 @@ python -m marvin_arm.load_ident identify [--arm A]               # 离线：工�
 | `marvin_arm/companion.py` | 不遥操时左臂只回起始姿态 |
 | `marvin_arm/model.py` `sdk.py` `settings.py` | 运动学/逆解、SDK 加载与校验、配置读取 |
 | `marvin_arm/grip_log.py` `runtime_io.py` `trace_report.py` `replay.py` `read_log.py` | 日志、轨迹、报告、网页回放 |
+| `marvin_arm/playback.py` | 在真机上重放一次遥操轨迹（`--enable-motion`），默认只打印计划 |
 | `marvin_arm/joint_move.py` `servo_off.py` | 关节空间移动（回起始姿态）、安全下伺服 |
 | `marvin_arm/brake.py` | 强制松闸 / 抱闸（`brake release` 或 `brake hold`，会让手臂失去保持力） |
 | `marvin_arm/gripper.py` | 两只 LZ 夹爪：启动回零、A/X 开合、后台线程独占串口 |
