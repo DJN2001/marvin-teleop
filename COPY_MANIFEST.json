@@ -58,5 +58,24 @@
     "tests/test_pico.py": "b01b9305beed8d00da04a12c1e1a21344e5dc1d0ffc5a7e9639f7f828e558a26",
     "marvin_arm/brake.py": "ea8f0322118015c2950866785ce97b50d15f5a83be26a5ecc8fdf2d63f533fc7"
   },
-  "sha256_note": "hashes are of the files as committed in this project (after the edits listed in note), not of the originals"
+  "sha256_note": "hashes are of the files as committed in this project (after the edits listed in note), not of the originals",
+  "note_2026_12_18_b": "Second edit round (user request): position servo mode removed (robot.py start_servo/enable impedance only; PositionModeTests removed); home button moved to B (right) / Y (left), A / X now toggle the LZ grippers (pico_vr/xr_source.py, offline_preview/control.py ControllerFrame.gripper_button, marvin_arm/gripper.py new, drive.py, left_arm.py, settings.py + config gripper section); marvin_arm/load_ident.py copied from pico-teleop-marvin and extended with --arm A (left trajectory) and an up_sign fix in envelope(); tests/test_load_ident.py copied (MarvinBackend patch accepts arm=); vendor/lzgripper copied unchanged from ~/lz_gripper/lzgripper; tests/lzgripper_sim.py copied unchanged from ~/lz_gripper/tests/sim.py (not used by the tests yet).",
+  "vendored_lzgripper": {
+    "origin": "/home/robot/lz_gripper (lzgripper 1.0.0, copied 2026-12-18)",
+    "files": {
+      "README.md": "164a5078e91b1b418c0631c6b70f0154782b2e07c730e2150bd088731c5820c7",
+      "lzgripper/__init__.py": "97da0d76e7d85619bd80bc3795982a620f677584ddc501d3e86515a81e014452",
+      "lzgripper/__pycache__/__init__.cpython-310.pyc": "53c4ccc5f3bf3fdea81f7bd041c78e732dc6dcbcca7e7e94a94e108bb982f36c",
+      "lzgripper/__pycache__/bus.cpython-310.pyc": "166e6c64889aebeebf1c7f873accf744ea9bed43ee5a8a58ffef768a478eed22",
+      "lzgripper/__pycache__/errors.cpython-310.pyc": "5b8d6a52e105081897d164e74b4662586ae3ecfe3d8292cfd78f5c41b804775c",
+      "lzgripper/__pycache__/gripper.cpython-310.pyc": "6898c582cb108c30cb2247d372bde689140302de4d8c121816312d7146ede911",
+      "lzgripper/__pycache__/motor.cpython-310.pyc": "533d67851013252206e3725e288cd57ef8e11f93842e8d293bb464b9649ce72f",
+      "lzgripper/__pycache__/protocol.cpython-310.pyc": "4316363234e8f55f32dcdca6b6336eeb62e885cca787f4c0f38c71893e572b1c",
+      "lzgripper/bus.py": "4f4310236152c80518b77ba14fffd496ed9790c9c0b55bed64fa4838cae90dbe",
+      "lzgripper/errors.py": "03a20aff90426d1c35c79a85930e977b6761d4a6fac7cae173208622865e7fd0",
+      "lzgripper/gripper.py": "43fa290930b6ec96d78474ece0d4c248937edb9da6672c348663c78806110852",
+      "lzgripper/motor.py": "162a09ed8ba513831f08a16114276600190424f2fc36e6c2f8db73ebbf767d95",
+      "lzgripper/protocol.py": "0979f44ec5711a01000007994ee0c87dff5a5ac99043632063a0c6b53f2bfc0c"
+    }
+  }
 }

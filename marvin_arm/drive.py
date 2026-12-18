@@ -70,16 +70,13 @@ def cleanup_message(message):
             pass
 
 
-def announce_enable(model, info, q, other_arm='另一条臂不会收到任何指令。', mode='impedance'):
+def announce_enable(model, info, q, other_arm='另一条臂不会收到任何指令。'):
     """Print what is about to be enabled. There is no prompt: --enable-motion is the operator's go-ahead."""
     side = {'A': '左臂 A', 'B': '右臂 B'}[model.profile['arm']]
     tool = model.profile['tool'][model.profile['arm']]
     tool_text = ('空载（没有设置工具）' if tool is None else
                  f"工具 {tool['mass_kg']:g} kg，质心 {tool['com_mm']} mm（法兰系）")
-    if mode == 'position':
-        what = '即将进入位置模式（状态 1，刚性跟随，碰到东西不会让开）：'
-    else:
-        what = f"即将进入关节阻抗：刚度 {model.profile['servo']['joint_stiffness_nm_per_deg']} N·m/°，"
+    what = f"即将进入关节阻抗：刚度 {model.profile['servo']['joint_stiffness_nm_per_deg']} N·m/°，"
     print(f"已连接：控制器 {info.get('controller_version')}，{side}，{describe_state(info.get('state'), info.get('error'))}。\n"
           f"当前关节（度）：{np.round(np.rad2deg(q), 2).tolist()}\n"
           f"{what}{tool_text}，"
