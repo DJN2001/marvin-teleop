@@ -87,8 +87,12 @@ class GripperBank:
                                    '先用夹爪上位机清除故障')
             self.grippers[arm] = gripper
 
+    def values(self, arm):
+        """The shared gripper settings with this arm's own overrides on top (the two grippers carry different fixtures)."""
+        return {**self.settings, **(self.settings.get('per_arm', {}).get(arm) or {})}
+
     def _gripper(self, lz, arm, address):
-        s = self.settings
+        s = self.values(arm)
         gripper = lz.Gripper(self.bus, address, travel_deg=s['travel_deg'], speed_rpm=s['speed_rpm'],
                              move_current=s['move_current_a'], grip_current=s['grip_current_a'])
         gripper.home_current, gripper.home_rpm = s['home_current_a'], s['home_rpm']
@@ -105,7 +109,7 @@ class GripperBank:
                 raise RuntimeError(f'{NAMES[arm]}回零失败：{error}（SDK 已释放该夹爪电机）') from error
             if gripper.home_ok is False:
                 raise RuntimeError(f'{NAMES[arm]}回零检测到的行程只有 {gripper.measured_travel_deg:.0f}°（应 ≥ {abs(gripper.travel_deg):g}°），'
-                                   '闭合途中可能被挡住，零点不准；清理手指之间后重新启动')
+                                   '闭合途中可能被挡住，零点不准；清理手指之间后重新启动，或按这只夹爪的夹具改 config 的 gripper.per_arm')
             self.applied[arm] = 'open'
             emit(f'{NAMES[arm]}回零完成，张开；按{"右" if arm == "B" else "左"}手柄 {KEYS[arm]} 闭合/张开。')
 

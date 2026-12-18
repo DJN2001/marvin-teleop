@@ -234,6 +234,12 @@ output_step_check:
 runtime:
   # 默认整次运行秒数；null=不限时长，一直运行到 Ctrl+C。命令行 --seconds N 可临时限时。
   default_run_seconds: null
+  # 两只夹爪装的夹具不一样（用户 2026-12-18）：上面是共用值，这里按臂覆盖（可覆盖 travel_deg、speed_rpm、move_current_a、
+  # grip_current_a、home_current_a、home_rpm；null = 不覆盖）。2026-12-18 回零实测：左（地址 1）行程约 180°，
+  # 右（地址 2）约 239°（设定 180° 只张开了其中一部分）——实际要张开多大由夹具决定，用户定了再填 travel_deg。
+  per_arm:
+    A: null
+    B: null
   status_print_interval_s: 1.0
   # true：每次启动遥操，使能后右臂自动回 home_deg（到位后先松开 Grip 再按住才跟随）；false：使能后原地保持，按右手柄 B 才回位。
   # 【2026-11-05 按用户要求】改为 true。起点离 home 太远（直线路径穿过安装面，或配置了 home_path_max_dip_m 时下摆太多）时，

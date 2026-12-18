@@ -2046,6 +2046,27 @@ class GripperBankTests(unittest.TestCase):
 
     def test_validation_rejects_a_shared_address(self):
         settings = load_settings()
+    def test_each_gripper_can_have_its_own_fixture_values(self):
+        settings = load_profile()['gripper']
+        settings['per_arm'] = {'A': None, 'B': {'travel_deg': 230, 'grip_current_a': 0.9}}
+        bank = GripperBank(settings, ('B', 'A'))
+        right, left = bank.values('B'), bank.values('A')
+        self.assertEqual((right['travel_deg'], right['grip_current_a'], right['speed_rpm']), (230, 0.9, settings['speed_rpm']))
+        self.assertEqual((left['travel_deg'], left['grip_current_a']), (settings['travel_deg'], settings['grip_current_a']))
+        built = {}
+        lz = SimpleNamespace(Gripper=lambda bus, address, **kw: built.setdefault(address, kw) and SimpleNamespace(**kw))
+        bank._gripper(lz, 'B', 2)
+        bank._gripper(lz, 'A', 1)
+        self.assertEqual((built[2]['travel_deg'], built[2]['grip_current']), (230, 0.9))
+        self.assertEqual(built[1]['travel_deg'], settings['travel_deg'])
+
+    def test_validation_rejects_a_bad_per_arm_override(self):
+        for bad in ({'travel_deg': -5}, {'colour': 1}, 'wide'):
+            settings = load_settings()
+            settings['gripper']['per_arm']['B'] = bad
+            with self.assertRaises(ValueError):
+                validate_settings(settings)
+
         settings['gripper']['address'] = {'A': 1, 'B': 1}
         with self.assertRaisesRegex(ValueError, 'different addresses'):
             validate_settings(settings)
