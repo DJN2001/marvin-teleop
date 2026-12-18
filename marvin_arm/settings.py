@@ -50,7 +50,7 @@ def _rotation(matrix, path):
 
 def validate_settings(settings):
     """Reject misspellings, stale switches and invalid values before opening any device."""
-    _keys(settings, ('pico', 'teleop', 'robot_pose', 'servo', 'tool', 'ik_solver', 'output_step_check',
+    _keys(settings, ('pico', 'teleop', 'robot_pose', 'servo', 'tool', 'gripper', 'ik_solver', 'output_step_check',
                      'runtime', 'grip_log', 'trace'), 'settings')
     pico = settings['pico']
     _keys(pico, ('side', 'position_filter_alpha', 'orientation_filter_alpha', 'headset_min_horizontal'), 'pico')
@@ -180,6 +180,24 @@ def validate_settings(settings):
             _number(value, f'tool.{arm}.com_mm', minimum=-500, maximum=500)
         if math.sqrt(sum(value*value for value in com)) > 500:
             raise ValueError(f'tool.{arm}.com_mm is more than 500 mm from the flange (metres written as millimetres, or the other way round?)')
+    # LZ two-finger grippers on one RS485 port (marvin_arm/gripper.py).
+    gripper = settings['gripper']
+    _keys(gripper, ('enabled', 'port', 'baudrate', 'address', 'travel_deg', 'speed_rpm', 'move_current_a',
+                    'grip_current_a', 'home_current_a', 'home_rpm'), 'gripper')
+    _boolean(gripper['enabled'], 'gripper.enabled')
+    if not isinstance(gripper['port'], str) or not gripper['port']:
+        raise ValueError('gripper.port must be a serial device path such as /dev/ttyUSB0')
+    _number(gripper['baudrate'], 'gripper.baudrate', integer=True, positive=True)
+    _keys(gripper['address'], ('A', 'B'), 'gripper.address')
+    for arm, address in gripper['address'].items():
+        _number(address, f'gripper.address.{arm}', minimum=1, maximum=254, integer=True)
+    if gripper['address']['A'] == gripper['address']['B']:
+        raise ValueError('gripper.address: the two grippers share one bus and need different addresses')
+    _number(gripper['travel_deg'], 'gripper.travel_deg', maximum=360, positive=True)
+    _number(gripper['speed_rpm'], 'gripper.speed_rpm', maximum=1000, positive=True)
+    _number(gripper['home_rpm'], 'gripper.home_rpm', maximum=200, positive=True)
+    for key in ('move_current_a', 'grip_current_a', 'home_current_a'):
+        _number(gripper[key], f'gripper.{key}', maximum=3, positive=True)
     solver = settings['ik_solver']
     _keys(solver, ('max_nfev', 'exact_rotation_weight', 'seed_regularization_weight',
                    'ftol', 'xtol', 'gtol', 'posture_pinv_rcond'), 'ik_solver')
@@ -263,7 +281,7 @@ def merge_profile(profile, settings):
     """Hardware identity/model stay in JSON; the complete control sections come from YAML."""
     result = deepcopy(profile)
     settings = deepcopy(validate_settings(settings))
-    for key in ('teleop', 'pico', 'servo', 'tool', 'ik_solver', 'output_step_check', 'runtime', 'grip_log', 'trace'):
+    for key in ('teleop', 'pico', 'servo', 'tool', 'gripper', 'ik_solver', 'output_step_check', 'runtime', 'grip_log', 'trace'):
         result[key] = settings[key]
     result.update(settings['robot_pose'])
     return result

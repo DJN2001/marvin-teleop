@@ -65,8 +65,6 @@ def main():
                         help='A = left arm, B = right arm (default, the arm in config/marvin.json)')
     parser.add_argument('--delta-deg', type=float,
                         help=f'with --joint: angle to add to the current joint, 0 < |delta| <= {MAX_DELTA_DEG:g}')
-    parser.add_argument('--servo-mode', choices=('impedance', 'position'), default='impedance',
-                        help='impedance (default) or position following (stiff, for a heavy load)')
     parser.add_argument('--ramp-s', type=float, help='ramp duration; default max(3, 2x the speed-limit ramp)')
     parser.add_argument('--hold-s', type=float, default=3.0, help='recording at the target, 0.2..20 s')
     parser.add_argument('--rate', type=float, help='command rate Hz, 20..200; default teleop.rate_hz')
@@ -136,8 +134,8 @@ def main():
         if state != STATE_IDLE or error:
             raise RuntimeError(f'{arm_name}{describe_state(state, error)}，本程序只从下伺服(0)且无错误开始；'
                                '请在 MarvinPlatform 点该臂的 Disable，确认状态 0 后断开再运行')
-        announce_enable(model, robot.info, q0, mode=args.servo_mode)
-        robot.enable(period) if args.servo_mode == 'impedance' else robot.enable(period, mode=args.servo_mode)
+        announce_enable(model, robot.info, q0)
+        robot.enable(period)
         start = deadline = last = time.monotonic()
         step = 0
         while True:

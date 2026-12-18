@@ -267,16 +267,22 @@ class SourceTests(unittest.TestCase):
         self.sdk.pose = [0]*7
         self.assertFalse(self.source.poll()[0].tracking_valid)
 
-    def test_home_button_is_a_on_the_right_x_on_the_left_and_never_required(self):
+    def test_home_is_b_or_y_and_the_gripper_is_a_or_x_and_neither_is_required(self):
         sdk = FakeSdk()
-        sdk.get_A_button, sdk.get_X_button = lambda: True, lambda: False
+        sdk.get_A_button, sdk.get_B_button = lambda: False, lambda: True
+        sdk.get_X_button, sdk.get_Y_button = lambda: True, lambda: False
         sdk.get_left_controller_pose, sdk.get_left_grip, sdk.get_left_trigger = sdk.get_right_controller_pose, sdk.get_right_grip, sdk.get_right_trigger
-        self.assertTrue(PicoSource(sdk, 'right').poll()[0].home_button)
-        self.assertFalse(PicoSource(sdk, 'left').poll()[0].home_button)
-        self.assertFalse(self.source.poll()[0].home_button)              # an SDK without button calls: not pressed
+        right, left = PicoSource(sdk, 'right').poll()[0], PicoSource(sdk, 'left').poll()[0]
+        self.assertEqual((right.home_button, right.gripper_button), (True, False))     # B homes, A is the gripper
+        self.assertEqual((left.home_button, left.gripper_button), (False, True))       # Y homes, X is the gripper
+        plain = self.source.poll()[0]                                                  # an SDK without button calls: not pressed
+        self.assertEqual((plain.home_button, plain.gripper_button), (False, False))
         def broken(): raise OSError('boom')
-        sdk.get_A_button = broken
-        self.assertFalse(PicoSource(sdk, 'right').poll()[0].home_button)
+        sdk.get_A_button = sdk.get_B_button = broken
+        frame = PicoSource(sdk, 'right').poll()[0]
+        self.assertEqual((frame.home_button, frame.gripper_button), (False, False))
+        with self.assertRaises(OSError):                                               # strict applies to the home button only
+            PicoSource(sdk, 'right', strict_home_button=True).poll()
 
     def test_rejects_sdk_without_timestamps(self):
         class NoStamp: pass

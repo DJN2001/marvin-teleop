@@ -3,6 +3,9 @@
 With --enable-motion the program itself enables the arm (joint impedance) right after its checks pass,
 without a prompt (removed 2026-11-04 at the user's request); it leaves by holding position and switching
 the arm to servo off (brakes on).
+
+Buttons: right controller B / left Y return that arm to its start pose; right A / left X close and open that arm's
+gripper (first press closes). With --enable-motion the grippers are homed before the arms are enabled (marvin_arm/gripper.py).
 """
 import argparse
 import cProfile
@@ -24,8 +27,9 @@ from .companion import open_companion
 from .left_arm import open_left_channel
 from .control import ArmSession
 from .grip_log import GripLogger
+from .gripper import ACTION_TEXT, KEYS as GRIPPER_KEYS, NAMES as GRIPPER_NAMES, GripperBank
 from .model import MarvinModel, ModelNotProvided
-from .robot import SERVO_TEXT, MarvinRobot, close_shielded, describe_state, exit_text
+from .robot import MarvinRobot, close_shielded, describe_state, exit_text
 from .runtime_io import RuntimeOutput
 from .trace_report import print_report
 from .settings import load_pico_settings
@@ -87,14 +91,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--source', choices=['fake', 'pico'], default='fake')
     parser.add_argument('--enable-motion', action='store_true', help='enable the real Marvin arm (no prompt)')
-    parser.add_argument('--servo-mode', choices=('impedance', 'position'), default='impedance',
-                        help='impedance (default): joint impedance, state 3, the arm yields to contact. '
-                             'position: position following, state 1, stiff, holds a heavy load without sagging, does not yield')
     parser.add_argument('--seconds', type=float,
                         help='duration; default runtime.default_run_seconds in marvin_speed.yaml (null = until Ctrl+C)')
     parser.add_argument('--out', type=Path, help='new trace file; existing files are never overwritten')
     parser.add_argument('--log-dir', type=Path, help='directory for Grip-triggered captures')
     parser.add_argument('--profile', action='store_true', help='save CPU profiling beside the trace (.prof)')
+    parser.add_argument('--no-gripper', action='store_true', help='do not open the gripper port (config gripper)')
     args = parser.parse_args()
     try:
         model = MarvinModel()
@@ -107,15 +109,16 @@ def main():
         parser.error('--seconds must be finite and positive')
     if args.enable_motion and args.source != 'pico':
         parser.error('--enable-motion requires --source pico')
-    servo_text = SERVO_TEXT[args.servo_mode]
-    home_key = 'A' if pico['side'] == 'right' else 'X'
+    home_key = 'B' if pico['side'] == 'right' else 'Y'
+    main_arm = model.profile['arm']
+    gripper_key = GRIPPER_KEYS[main_arm]
     hand = '右' if pico['side'] == 'right' else '左'
     period = 1/pico['rate_hz']
     out = args.out or trace_path()
     def terminate(signum, frame):
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, terminate)
-    source = robot = left = logger = output = None
+    source = robot = left = logger = output = grippers = None
     profiler = cProfile.Profile() if args.profile else None
     profile_output = None
     last_now, exit_reason = None, 'program_exit'
@@ -144,21 +147,20 @@ def main():
                                        '请先用 python -m marvin_arm.joint_move --to 把它移回起始姿态附近')
                 announce_enable(model, robot.info, initial_q, other_arm=(
                     '左臂 A 也会同时使能，由左手柄控制（两条臂一起使能、一起停）。' if left_source is not None
-                    else '另一条臂不会收到任何指令。'), mode=args.servo_mode)
-                print(f'准备使能 Marvin {model.profile["arm"]} 臂（{servo_text}）：按{hand}手柄 {home_key} 回起始位置；'
+                    else '另一条臂不会收到任何指令。'))
+                print(f'准备使能 Marvin {model.profile["arm"]} 臂（关节阻抗）：按{hand}手柄 {home_key} 回起始位置，{gripper_key} 开合夹爪；'
                       '按住 Grip 跟随；Ctrl+C 停止，停止时原地保持后下伺服（抱闸）。', flush=True)
                 if left_source is not None:
-                    left = open_left_channel(robot, model.profile, period, left_source,
-                                             **({} if args.servo_mode == 'impedance' else {'servo_mode': args.servo_mode}))
+                    left = open_left_channel(robot, model.profile, period, left_source)
                     # Refuse before anything is enabled: a faulty arm or an unsafe path stops the whole start.
                     problem = left.problem()
                     if problem:
                         raise RuntimeError(problem)
-                    print(f'{left.name}：由左手柄遥操（按住 Grip 跟随，松开保持，{left.home_key} 键回起始姿态）；'
+                    print(f'{left.name}：由左手柄遥操（按住 Grip 跟随，松开保持，{left.home_key} 键回起始姿态，X 键开合左夹爪）；'
                           f'离起始姿态 {left.distance_deg(left.q0):.1f}°，'
-                          + ('使能后自动回起始姿态。' if left.auto_home else '使能后原地保持，按 X 才回位。'), flush=True)
+                          + ('使能后自动回起始姿态。' if left.auto_home else f'使能后原地保持，按 {left.home_key} 才回位。'), flush=True)
                 elif runtime['auto_home_left_arm']:
-                    left = open_companion(robot, model.profile, period)   # home-only helper arm: always joint impedance
+                    left = open_companion(robot, model.profile, period)
                     if left.needed:
                         # Refuse before anything is enabled: an unsafe path or a faulty arm stops the whole start.
                         problem = left.problem()
@@ -200,12 +202,24 @@ def main():
             # ServoJ starts. Once enabled, only lightweight state setup precedes
             # the first loop command; refreshed feedback/calibrated DH win over
             # the earlier read-only connection sample.
+            gripper_settings = model.profile['gripper']
+            if source is not None and gripper_settings['enabled'] and not args.no_gripper:
+                grippers = GripperBank(gripper_settings, (main_arm, 'A') if left_source is not None else (main_arm,))
+                if robot is not None:
+                    # Before any arm is enabled: a missing or faulty gripper stops the start with nothing enabled.
+                    grippers.connect()
+                    print(f"夹爪：串口 {gripper_settings['port']}，"
+                          + '、'.join(f"{GRIPPER_NAMES[arm]}地址 {gripper_settings['address'][arm]}" for arm in grippers.arms)
+                          + '；回零只动手指，手臂还没使能。', flush=True)
+                    grippers.home(emit=lambda text: print(text, flush=True))
+                    grippers.start()
+                else:
+                    print('离线预览：夹爪键（右 A / 左 X）只在终端显示开合，不连夹爪、不发指令。', flush=True)
             if robot is not None:
                 if left is not None and left.needed:
                     left.start(time.monotonic())      # the helper arm first: if it fails the teleoperated arm is never enabled
                 # The arm may sit a hair past a soft limit; plan from the limit (the hold itself was sent as measured).
-                enabled_q = robot.enable(period) if args.servo_mode == 'impedance' else robot.enable(period, mode=args.servo_mode)
-                session.q = np.clip(np.asarray(enabled_q, dtype=float), model.lower, model.upper)
+                session.q = np.clip(np.asarray(robot.enable(period), dtype=float), model.lower, model.upper)
                 session.reset_controller()
                 if runtime['auto_home'] and not session.start_home(time.monotonic()):
                     print(session.home_refused or '没有开始自动回位', flush=True)
@@ -286,6 +300,16 @@ def main():
                     'stamp_ns': frame.stamp_ns, 'age_s': round(now-frame.received_at_s, 4),
                     'connected': frame.connected, 'tracking_valid': frame.tracking_valid}
                 snapshot['controller'] = robot.last_sample if robot is not None and fresh else None
+                if grippers is not None:
+                    # Gripper buttons: right A / left X. A press only queues the command; the bus thread sends it.
+                    left_frame = getattr(left, 'frame', None)
+                    for arm, arm_frame in ((main_arm, frame), ('A', left_frame)):
+                        action = grippers.button(arm, None if arm_frame is None else arm_frame.gripper_button)
+                        if action and not grippers.live:
+                            output.message(f'[预览] {GRIPPER_NAMES[arm]} → {ACTION_TEXT[action]}（没有连接夹爪，不发指令）')
+                    for text in grippers.drain():
+                        output.message(text)
+                    snapshot['grippers'] = grippers.snapshot()
                 if logger is not None:
                     logger.record(now, frame, headset, snapshot, feedback, command_sent)
                     logger.report(output.message)
@@ -301,14 +325,14 @@ def main():
                 if source is not None and (last_status is None or now-last_status >= runtime['status_print_interval_s']):
                     if frame is not None:
                         output.message(f"[输入] Grip={frame.grip:.2f} Trigger={frame.trigger:.2f} "
-                              f"{home_key}={int(frame.home_button)} 连接={frame.connected} 追踪={frame.tracking_valid} "
+                              f"{home_key}={int(frame.home_button)} {gripper_key}={int(frame.gripper_button)} 连接={frame.connected} 追踪={frame.tracking_valid} "
                               f"状态={snapshot['state']}：{snapshot['reason']}")
                     else:
                         output.message(f"[输入] 暂无 PICO 数据；状态={snapshot['state']}：{snapshot['reason']}")
                     left_row = snapshot.get('left_arm')
                     if left_row and left_row.get('mode') == 'teleop' and left_row.get('input'):
                         pico_row = left_row.get('pico') or {}
-                        output.message(f"[左输入] Grip={left_row['input']['grip']:.2f} {left.home_key}={int(pico_row.get('home_button', False))} "
+                        output.message(f"[左输入] Grip={left_row['input']['grip']:.2f} {left.home_key}={int(pico_row.get('home_button', False))} X={int(pico_row.get('gripper_button', False))} "
                                        f"连接={pico_row.get('connected')} 追踪={pico_row.get('tracking_valid')} "
                                        f"状态={left_row['state']}：{left_row['reason']}")
                     last_status = now
@@ -348,6 +372,13 @@ def main():
                     cleanup_message(f'停止/清理返回错误：{errors}')
         finally:
             try:
+                if grippers is not None:
+                    # After the arms: they are already holding / servo off; a closed gripper keeps its grip.
+                    try:
+                        for line in grippers.close():
+                            cleanup_message(line)
+                    except Exception as error:
+                        cleanup_message(f'夹爪关闭出错：{type(error).__name__}: {error}')
                 if source is not None:
                     source.close()
             finally:

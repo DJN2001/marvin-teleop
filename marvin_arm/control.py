@@ -13,7 +13,7 @@ class InputGate:
         self.home_button_down = False
 
     def check(self, frame, now):
-        # A is independent of pose tracking, as in the original driver. A button
+        # The home button (B right, Y left) is independent of pose tracking, as in the original driver. A button
         # already pressed on the first frame also requests the specified home.
         press = False
         button = getattr(frame, 'home_button', None)

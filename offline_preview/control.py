@@ -23,8 +23,9 @@ class ControllerFrame:
     trigger: float = 0.0
     tracking_valid: bool = False
     connected: bool = False
-    home_button: bool = False        # PICO A (right) / X (left): return to the start pose; ignored by the controller
+    home_button: bool = False        # PICO B (right) / Y (left): return to the start pose; ignored by the controller
     velocity: list = None            # hand velocity m/s in the position frame, from the PICO front end; None if unknown
+    gripper_button: bool = False     # PICO A (right) / X (left): toggle that arm's gripper; ignored by the controller
 
 
 def mapped_pose(hand, hand_anchor, robot_anchor, basis, translation_scale, rotation_scale):

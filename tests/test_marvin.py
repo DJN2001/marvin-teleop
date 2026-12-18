@@ -19,6 +19,7 @@ from offline_preview.model import Pose
 from pico_vr.preview import fake_inputs
 from marvin_arm import drive
 from marvin_arm.companion import CompanionArm, companion_profile
+from marvin_arm.gripper import GripperBank
 from marvin_arm.left_arm import LeftChannel, left_profile, open_left_channel
 from marvin_arm.trace_report import left_lines
 from pico_vr.xr_source import PicoSource, open_second_source
@@ -1439,8 +1440,10 @@ class CountingBackend(FakeBackend):
 class ScriptedController:
     """A PICO source whose frames are functions of the time since it was created (real clock, fresh stamp each poll)."""
 
-    def __init__(self, grip=lambda t: 0.0, position=lambda t: (0.0, 1.2, -.3), home=lambda t: False, tracked=True):
+    def __init__(self, grip=lambda t: 0.0, position=lambda t: (0.0, 1.2, -.3), home=lambda t: False, tracked=True,
+                 gripper=lambda t: False):
         self.t0, self.grip, self.position, self.home, self.tracked = time.monotonic(), grip, position, home, tracked
+        self.gripper = gripper
         self.polls = 0
 
     def poll(self):
@@ -1449,7 +1452,8 @@ class ScriptedController:
         self.polls += 1
         frame = ControllerFrame(stamp_ns=1_000_000_000+int(t*1e9), received_at_s=now, position=list(self.position(t)),
                                 quaternion_xyzw=[0, 0, 0, 1], grip=self.grip(t), trigger=0.0,
-                                tracking_valid=self.tracked, connected=True, home_button=self.home(t))
+                                tracking_valid=self.tracked, connected=True, home_button=self.home(t),
+                                gripper_button=self.gripper(t))
         return frame, [0, 1.6, 0, 0, 0, 0, 1]
 
     def close(self):
@@ -1485,6 +1489,47 @@ class TrackingBackend(CountingBackend):
         self.q = np.asarray(q, dtype=float)
 
 
+class FakeGripper:
+    """Stands in for lzgripper.Gripper: logs (arm, call) and whether any arm was enabled yet when it homed."""
+
+    def __init__(self, arm, address, log, harness, fault=0, home_ok=True, grip_error=None):
+        self.arm, self.address, self.log, self.harness = arm, address, log, harness
+        self.fault, self.home_ok_result, self.grip_error = fault, home_ok, grip_error
+        self.travel_deg, self.total, self.home_ok, self.measured_travel_deg = 180, 90.0, None, None
+
+    def status(self):
+        return SimpleNamespace(fault=self.fault, fault_text='过压', total_deg=self.total, iq_A=0.1, temp_C=30)
+
+    def position(self, total_deg):
+        return total_deg
+
+    def home(self):
+        backend = getattr(self.harness, 'current_backend', None)
+        self.log.append((self.arm, 'home', backend is not None and 'start_servo' in backend.calls))
+        self.home_ok, self.measured_travel_deg, self.total = self.home_ok_result, 190 if self.home_ok_result else 120, 180.0
+
+    def grip(self, wait=True):
+        if self.grip_error:
+            raise self.grip_error
+        self.log.append((self.arm, 'grip'))
+        self.total = 0.0
+
+    def open(self, wait=True):
+        self.log.append((self.arm, 'open'))
+        self.total = 180.0
+
+    def free(self):
+        self.log.append((self.arm, 'free'))
+
+
+class FakeGripperBus:
+    def __init__(self, log):
+        self.log = log
+
+    def close(self):
+        self.log.append('bus.close')
+
+
 class DriveHarness(unittest.TestCase):
     """Helpers only (no tests): the drive with a fake right-arm backend and a stand-in for the left arm."""
 
@@ -1503,11 +1548,24 @@ class DriveHarness(unittest.TestCase):
         return CompanionArm(robot, 0.01, robot.connect())
 
     teleop_left = False        # the tests below this class's helpers drive the left arm as home-only (the old mode)
+    gripper_faults = {}        # per test: FakeGripper options (fault, home_ok, grip_error)
+    auto_home = None           # per test: override runtime.auto_home of the right arm (None = the shipped setting)
+
+    def gripper_bank(self, settings, arms):
+        """drive.GripperBank with fake grippers on a fake bus (the real one would open /dev/ttyUSB0)."""
+        self.gripper_log = []
+        self.bank = GripperBank(settings, arms, bus=FakeGripperBus(self.gripper_log), poll_s=0.05,
+                                make_gripper=lambda lz, arm, address: FakeGripper(arm, address, self.gripper_log, self,
+                                                                                  **self.gripper_faults))
+        return self.bank
 
     def run_drive(self, seconds='0.5', source=None, left=None, left_source=None, backend_class=CountingBackend, extra=()):
         model = MarvinModel()
         model.profile['runtime']['teleop_left_arm'] = self.teleop_left
+        if self.auto_home is not None:
+            model.profile['runtime']['auto_home'] = self.auto_home
         backend = backend_class(model.home)
+        self.current_backend, self.bank, self.gripper_log = backend, None, []
         duration = [] if seconds is None else ['--seconds', seconds]
         left = left or (None if self.teleop_left else self.left_arm())
         with tempfile.TemporaryDirectory() as directory, \
@@ -1518,6 +1576,7 @@ class DriveHarness(unittest.TestCase):
                 patch.object(drive, 'open_left_channel', lambda robot, profile, period, src, **kw: left), \
                 patch.object(drive, 'open_pico_source', lambda side, timeout: source or IdleSource()), \
                 patch.object(drive, 'remember_log_directory'), \
+                patch.object(drive, 'GripperBank', self.gripper_bank), \
                 patch('builtins.input', side_effect=AssertionError('no prompt')), \
                 patch.object(sys, 'argv', ['drive', '--source', 'pico', '--enable-motion', *duration,
                                            '--out', f'{directory}/trace.jsonl', '--log-dir', directory, *extra]), \
@@ -1532,22 +1591,7 @@ class DriveHarness(unittest.TestCase):
 
 
 
-class ModeBackend(CountingBackend):
-    def start_servo(self, period, hold, mode='impedance'):
-        self.servo_mode = mode
-        super().start_servo(period, hold)
-
-
 class LoopTests(DriveHarness):
-    def test_servo_mode_flag_selects_position_following_or_impedance(self):
-        _, backend, rows, printed = self.run_drive(backend_class=ModeBackend, extra=['--servo-mode', 'position'])
-        self.assertEqual(backend.servo_mode, 'position')
-        self.assertIn('即将进入位置模式', printed)
-        self.assertGreater(len(rows), 20)
-        _, backend, rows, printed = self.run_drive(backend_class=ModeBackend)
-        self.assertEqual(backend.servo_mode, 'impedance')
-        self.assertIn('即将进入关节阻抗', printed)
-
     def test_enable_motion_enables_without_a_prompt(self):
         # The ENABLE prompt was removed on 2026-11-04; input() would raise in this test.
         _, backend, rows, printed = self.run_drive()
@@ -1638,17 +1682,6 @@ class LeftArmStartTests(DriveHarness):
 
 
 class LeftTeleopTests(unittest.TestCase):
-    def test_left_channel_enables_in_the_requested_servo_mode(self):
-        class Stub:
-            def __init__(self): self.calls = []
-            def enable(self, period, **kw): self.calls.append(kw); return MarvinModel().home
-        for mode, expected in (('impedance', {}), ('position', {'mode': 'position'})):
-            model = MarvinModel(left_profile(load_profile()))
-            channel = LeftChannel(model, ArmSession(model, load_pico_settings(left_profile(load_profile()))), None,
-                                  Stub(), auto_home=False, servo_mode=mode)
-            channel.start(0.0)
-            self.assertEqual(channel.robot.calls, [expected])
-
     """The left arm A teleoperated by the left controller: model, direction matrix, mirror of the right arm."""
 
     def setUp(self):
@@ -1760,7 +1793,7 @@ class LeftTeleopTests(unittest.TestCase):
         sdk = SimpleNamespace(**{name: (lambda *a, _n=name: calls.append(_n) or (1 if 'stamp' in _n else [0, 0, 0, 0, 0, 0, 1]))
                                  for name in ('get_time_stamp_ns', 'get_headset_pose', 'get_right_controller_pose', 'get_right_grip',
                                               'get_right_trigger', 'get_left_controller_pose', 'get_left_grip', 'get_left_trigger')},
-                             get_A_button=lambda: True, get_X_button=lambda: False,
+                             get_B_button=lambda: True, get_Y_button=lambda: False,
                              close=lambda: calls.append('sdk.close'))
         first = PicoSource(sdk, 'right')
         first.close = sdk.close
@@ -1769,8 +1802,8 @@ class LeftTeleopTests(unittest.TestCase):
         self.assertEqual((first.side, second.side), ('right', 'left'))
         second.close()
         self.assertNotIn('sdk.close', calls)                       # only the first source closes the SDK
-        self.assertTrue(first._home_button())                      # A on the right controller
-        self.assertFalse(second._home_button())                    # X on the left controller
+        self.assertTrue(first._home_button())                      # B on the right controller
+        self.assertFalse(second._home_button())                    # Y on the left controller
         with self.assertRaises(ValueError):
             open_second_source(first, 'right')
 
@@ -1897,7 +1930,7 @@ class LeftTeleopLoopTests(DriveHarness):
         states = {row['left_arm']['state'] for row in rows if row.get('left_arm')}
         self.assertTrue(states <= {'READY', 'LATCHED', 'WAIT_RELEASE'}, states)
 
-    def test_the_left_controller_x_button_homes_the_left_arm(self):
+    def test_the_left_controller_y_button_homes_the_left_arm(self):
         pressed = lambda t: .3 < t < .5
         left_source = ScriptedController(home=pressed)
         left = self.channel(left_source, offset_deg=[8, 0, 0, 0, 0, 0, 0])
@@ -1972,6 +2005,7 @@ class LeftTeleopLoopTests(DriveHarness):
                 patch.object(drive, 'open_second_source', lambda first, side, timeout: ScriptedController()), \
                 patch.object(drive, 'open_pico_source', lambda side, timeout: IdleSource()), \
                 patch.object(drive, 'remember_log_directory'), \
+                patch.object(drive, 'GripperBank', self.gripper_bank), \
                 patch.object(sys, 'argv', ['drive', '--source', 'pico', '--enable-motion', '--seconds', '3',
                                            '--out', f'{directory}/trace.jsonl', '--log-dir', directory]), \
                 redirect_stdout(io.StringIO()):
@@ -1990,7 +2024,7 @@ class LeftTeleopLoopTests(DriveHarness):
         row = next(row['left_arm'] for row in rows if row['left_arm']['state'] == 'FOLLOWING')
         for key in ('q_deg', 'flange_m', 'target_m', 'feedback_q_deg', 'pico', 'controller', 'diagnostics', 'limits'):
             self.assertIn(key, row)
-        self.assertEqual(set(row['pico']), {'stamp_ns', 'age_s', 'connected', 'tracking_valid', 'home_button'})
+        self.assertEqual(set(row['pico']), {'stamp_ns', 'age_s', 'connected', 'tracking_valid', 'home_button', 'gripper_button'})
         self.assertIn('received_cmd_deg', row['controller'])
         lines = '\n'.join(left_lines(rows))
         self.assertIn('左臂 A（左手柄遥操）', lines)
@@ -2018,6 +2052,127 @@ class LeftTeleopLoopTests(DriveHarness):
         self.assertIn('FOLLOWING', states)
         self.assertIn('离线预览：左臂只在模型里跟随左手柄', printed.getvalue())
         self.assertTrue(all(row['left_arm']['commands_sent'] == 0 for row in rows if row.get('left_arm', {}).get('commands_sent') is not None))
+
+
+class GripperLoopTests(DriveHarness):
+    """Right A / left X toggle that arm's gripper; B / Y home. Grippers home before any arm is enabled."""
+    teleop_left = True
+
+    def channel(self, source):
+        return LeftTeleopLoopTests.channel(self, source)
+
+    def wait_for(self, predicate, timeout=2.0):
+        deadline = time.monotonic()+timeout
+        while not predicate() and time.monotonic() < deadline:
+            time.sleep(.01)
+
+    def test_a_toggles_the_right_gripper_x_the_left_one_and_grippers_home_before_any_arm_is_enabled(self):
+        right = ScriptedController(gripper=lambda t: .2 < t < .3 or .6 < t < .7 or 1.0 < t < 1.1)   # three presses
+        left_source = ScriptedController(gripper=lambda t: .4 < t < .5)                              # one press
+        left = self.channel(left_source)
+        _, backend, rows, printed = self.run_drive(seconds='1.5', source=right, left=left, left_source=left_source)
+        homes = [entry for entry in self.gripper_log if entry[1:2] == ('home',)]
+        self.assertEqual(homes, [('B', 'home', False), ('A', 'home', False)])       # both homed, no arm enabled yet
+        actions = [entry for entry in self.gripper_log if isinstance(entry, tuple) and entry[1] in ('grip', 'open')]
+        self.assertEqual([a for a in actions if a[0] == 'B'], [('B', 'grip'), ('B', 'open'), ('B', 'grip')])
+        self.assertEqual([a for a in actions if a[0] == 'A'], [('A', 'grip')])
+        # At exit: both closed, so neither is released; the port is closed.
+        self.assertNotIn(('B', 'free'), self.gripper_log)
+        self.assertNotIn(('A', 'free'), self.gripper_log)
+        self.assertEqual(self.gripper_log[-1], 'bus.close')
+        self.assertIn('右夹爪（右臂 B）：仍在夹持', printed)
+        self.assertEqual(rows[-1]['grippers']['B']['closed'], True)
+        self.assertNotIn('ERROR', [row['state'] for row in rows])
+
+    def test_the_gripper_button_does_not_home_the_arm_and_b_does(self):
+        self.auto_home = False
+        right = ScriptedController(gripper=lambda t: .2 < t < .4)
+        left_source = ScriptedController()
+        left = self.channel(left_source)
+        _, backend, rows, _ = self.run_drive(seconds='1.0', source=right, left=left, left_source=left_source)
+        self.assertTrue({'HOMING', 'HOME_SETTLE'}.isdisjoint({row['state'] for row in rows}))
+        right = ScriptedController(home=lambda t: .2 < t < .4)
+        left_source = ScriptedController()
+        left = self.channel(left_source)
+        _, backend, rows, _ = self.run_drive(seconds='1.0', source=right, left=left, left_source=left_source)
+        self.assertFalse({'HOMING', 'HOME_SETTLE'}.isdisjoint({row['state'] for row in rows}))
+        self.assertEqual([e for e in self.gripper_log if isinstance(e, tuple) and e[1] in ('grip', 'open')], [])
+
+    def test_an_open_gripper_is_released_at_exit(self):
+        right = ScriptedController(gripper=lambda t: .2 < t < .3 or .5 < t < .6)            # close, then open
+        left_source = ScriptedController()
+        left = self.channel(left_source)
+        _, _, _, printed = self.run_drive(seconds='1.0', source=right, left=left, left_source=left_source)
+        self.assertIn(('B', 'free'), self.gripper_log)
+        self.assertIn(('A', 'free'), self.gripper_log)                                    # never closed
+        self.assertIn('右夹爪（右臂 B）：张开，已释放电机', printed)
+
+    def test_a_gripper_fault_at_start_enables_nothing(self):
+        self.gripper_faults = {'fault': 0x4}
+        left_source = ScriptedController()
+        left = self.channel(left_source)
+        with self.assertRaisesRegex(RuntimeError, '报故障'):
+            self.run_drive(seconds='0.5', source=ScriptedController(), left=left, left_source=left_source)
+        self.assertNotIn('start_servo', self.current_backend.calls)
+        self.assertNotIn('home', [e[1] for e in self.gripper_log if isinstance(e, tuple)])
+
+    def test_a_short_homing_travel_enables_nothing(self):
+        self.gripper_faults = {'home_ok': False}
+        left_source = ScriptedController()
+        left = self.channel(left_source)
+        with self.assertRaisesRegex(RuntimeError, '行程只有'):
+            self.run_drive(seconds='0.5', source=ScriptedController(), left=left, left_source=left_source)
+        self.assertNotIn('start_servo', self.current_backend.calls)
+
+    def test_a_gripper_error_while_running_is_reported_and_the_arms_keep_going(self):
+        self.gripper_faults = {'grip_error': OSError('串口断开')}
+        right = ScriptedController(gripper=lambda t: .2 < t < .3)
+        left_source = ScriptedController()
+        left = self.channel(left_source)
+        _, backend, rows, printed = self.run_drive(seconds='1.0', source=right, left=left, left_source=left_source)
+        self.assertIn('闭合（夹持）失败', printed)
+        self.assertIn('手臂继续运行', printed)
+        self.assertNotIn('ERROR', [row['state'] for row in rows])
+        self.assertGreater(len(rows), 50)
+
+    def test_no_gripper_flag_and_preview_send_nothing(self):
+        left_source = ScriptedController()
+        left = self.channel(left_source)
+        self.run_drive(seconds='0.5', source=ScriptedController(gripper=lambda t: .2 < t < .3), left=left,
+                       left_source=left_source, extra=['--no-gripper'])
+        self.assertIsNone(self.bank)
+
+
+class GripperBankTests(unittest.TestCase):
+    def bank(self, arms=('B', 'A')):
+        self.log = []
+        settings = load_profile()['gripper']
+        return GripperBank(settings, arms, bus=FakeGripperBus(self.log),
+                           make_gripper=lambda lz, arm, address: FakeGripper(arm, address, self.log, None))
+
+    def test_addresses_are_left_1_right_2(self):
+        bank = self.bank()
+        bank.connect()
+        self.assertEqual({arm: g.address for arm, g in bank.grippers.items()}, {'A': 1, 'B': 2})
+
+    def test_a_button_held_at_start_or_held_down_is_one_press_at_most(self):
+        bank = self.bank(('B',))
+        self.assertIsNone(bank.button('B', True))           # already down at the first reading: not a press
+        self.assertIsNone(bank.button('B', True))
+        self.assertIsNone(bank.button('B', False))
+        self.assertEqual(bank.button('B', True), 'close')
+        self.assertIsNone(bank.button('B', True))
+        self.assertIsNone(bank.button('B', None))           # no frame: keeps the state, no press
+        self.assertIsNone(bank.button('B', True))
+        self.assertIsNone(bank.button('B', False))
+        self.assertEqual(bank.button('B', True), 'open')
+        self.assertIsNone(bank.button('A', True))           # not a teleoperated arm here
+
+    def test_validation_rejects_a_shared_address(self):
+        settings = load_settings()
+        settings['gripper']['address'] = {'A': 1, 'B': 1}
+        with self.assertRaisesRegex(ValueError, 'different addresses'):
+            validate_settings(settings)
 
 
 class DriverTests(unittest.TestCase):

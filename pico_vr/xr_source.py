@@ -20,6 +20,10 @@ from .frame_mapper import valid_pose
 LIBRARY_CANDIDATES = ('XROBOTOOLKIT_SDK_LIBRARY', 'XR_RUNTIME_LIBRARY_PATH')
 DEFAULT_LIBRARY = '/opt/apps/roboticsservice/SDK/x64/libPXREARobotSDK.so'
 REQUIRED_CALLS = ('get_time_stamp_ns', 'get_headset_pose')
+# Marvin layout (user 2026-12-18): the secondary button (B right, Y left) returns the arm to its start pose,
+# the primary one (A right, X left) opens/closes that arm's gripper.
+HOME_BUTTONS = {'right': 'B', 'left': 'Y'}
+GRIPPER_BUTTONS = {'right': 'A', 'left': 'X'}
 
 
 class PicoSource:
@@ -32,24 +36,32 @@ class PicoSource:
                 raise RuntimeError(f'XR SDK has no {name}; cannot detect cached or stale input')
         self.sdk, self.side, self.stale_timeout_s, self.clock = sdk, side, stale_timeout_s, clock
         self.strict_home_button = strict_home_button
-        if strict_home_button and not callable(getattr(sdk, 'get_A_button' if side == 'right' else 'get_X_button', None)):
+        if strict_home_button and not callable(getattr(sdk, f'get_{HOME_BUTTONS[side]}_button', None)):
             raise RuntimeError('XR SDK has no home-button reader')
         self.last_stamp = self.received_at = None
 
-    def _home_button(self):
-        """A on the right controller, X on the left. A missing call or a failed read counts as not pressed."""
-        read = getattr(self.sdk, 'get_A_button' if self.side == 'right' else 'get_X_button', None)
+    def _button(self, letter, strict=False):
+        """One PICO button. A missing call or a failed read counts as not pressed (unless strict)."""
+        read = getattr(self.sdk, f'get_{letter}_button', None)
         try:
             value = read() if callable(read) else False
-            if self.strict_home_button and not (
+            if strict and not (
                     isinstance(value, (bool, np.bool_))
                     or isinstance(value, (int, np.integer)) and value in (0, 1)):
-                raise RuntimeError('XR SDK returned an invalid home-button value')
+                raise RuntimeError(f'XR SDK returned an invalid {letter}-button value')
             return bool(value)
         except Exception:
-            if self.strict_home_button:
+            if strict:
                 raise
             return False
+
+    def _home_button(self):
+        """B on the right controller, Y on the left."""
+        return self._button(HOME_BUTTONS[self.side], self.strict_home_button)
+
+    def _gripper_button(self):
+        """A on the right controller, X on the left; never strict (a gripper button must not stop the arm)."""
+        return self._button(GRIPPER_BUTTONS[self.side])
 
     def poll(self):
         """Return (ControllerFrame, headset_pose). A repeated or rolled-back stamp never counts as fresh."""
@@ -71,7 +83,8 @@ class PicoSource:
             position=list(position), quaternion_xyzw=list(quaternion),
             grip=float(getattr(self.sdk, f'get_{self.side}_grip')()),
             trigger=float(getattr(self.sdk, f'get_{self.side}_trigger')()),
-            tracking_valid=tracked, connected=bool(fresh), home_button=self._home_button())
+            tracking_valid=tracked, connected=bool(fresh), home_button=self._home_button(),
+            gripper_button=self._gripper_button())
         return frame, list(self.sdk.get_headset_pose())
 
 
