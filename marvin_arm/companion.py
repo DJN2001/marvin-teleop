@@ -10,7 +10,7 @@ import numpy as np
 
 from .control import HomePath
 from .model import MarvinModel
-from .robot import MarvinRobot, describe_state
+from .robot import MarvinRobot, describe_state, enable_options
 
 IDLE, HOMING, SETTLE, DONE = 'IDLE', 'HOMING', 'SETTLE', 'DONE'
 
@@ -25,8 +25,9 @@ def companion_profile(profile):
 
 
 class CompanionArm:
-    def __init__(self, robot, period, q0):
+    def __init__(self, robot, period, q0, mode='impedance'):
         self.robot, self.model, self.period, self.config = robot, robot.model, period, robot.model.config
+        self.mode = mode
         self.name = '左臂 A' if self.model.profile['arm'] == 'A' else '右臂 B'
         self.q0, self.state = np.asarray(q0, dtype=float), IDLE
         self.q = self.path = self.last_step = self.deadline = self.settle_started = None
@@ -63,8 +64,8 @@ class CompanionArm:
         return None
 
     def start(self, now):
-        """Enable (hold at the measured joints first, then joint impedance) and plan the home path."""
-        measured = self.robot.enable(self.period)
+        """Enable (hold at the measured joints first, then joint impedance or position mode) and plan the home path."""
+        measured = self.robot.enable(self.period, **enable_options(self.mode))
         self.q = np.clip(np.asarray(measured, dtype=float), self.model.lower, self.model.upper)
         speed = self.config['max_joint_speed_rad_s']*self.config.get('home_speed_ratio', 0.3)
         self.path = HomePath(self.q, self.model.home, speed, self.config.get('home_max_joint_acceleration_rad_s2'),
@@ -116,7 +117,7 @@ class CompanionArm:
         return f'{self.name}：回位中途停止，已原地保持并下伺服（抱闸）；累计发送 {self.robot.commands_sent} 条运动指令。'
 
 
-def open_companion(robot, profile, period):
+def open_companion(robot, profile, period, mode='impedance'):
     """The left arm on the main robot's connection, attached and identity-checked; no mode or parameter changes."""
     other = MarvinRobot(MarvinModel(companion_profile(profile)), robot.backend.companion('A'))
-    return CompanionArm(other, period, other.connect())
+    return CompanionArm(other, period, other.connect(), mode=mode)

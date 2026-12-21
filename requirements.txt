@@ -2,3 +2,4 @@ numpy==2.2.6
 scipy==1.15.3
 PyYAML==6.0.1
 pyserial>=3.4
+PySide6-Essentials>=6.8   # GUI (scripts/gui.sh)

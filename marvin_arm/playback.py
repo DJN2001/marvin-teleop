@@ -34,10 +34,11 @@ import numpy as np
 
 from .companion import companion_profile
 from .drive import announce_enable, cleanup_message
+from .state_stream import StatePublisher, gripper_entries
 from .gripper import NAMES as GRIPPER_NAMES, GripperBank
 from .joint_move import MAX_MOVE_SPEED_RAD_S, MAX_TARGET_DELTA_DEG, MIN_RAMP_S, limit_ramp_s, ramp_fraction
 from .model import MarvinModel
-from .robot import STATE_IDLE, MarvinRobot, close_shielded, describe_state, exit_text
+from .robot import SERVO_STATES, STATE_IDLE, MarvinRobot, close_shielded, describe_state, enable_options, exit_text
 from .sdk import ROOT, load_profile
 
 TRACE_DIR = ROOT/'artifacts/marvin'
@@ -348,8 +349,11 @@ class _Arm:
 class Player:
     """Drives the replay on robots that are already connected (and not yet enabled). `robots`: arm -> MarvinRobot."""
 
-    def __init__(self, plan, robots, grippers=None, clock=time.monotonic, sleep=time.sleep, emit=print):
+    def __init__(self, plan, robots, grippers=None, clock=time.monotonic, sleep=time.sleep, emit=print, mode='impedance',
+                 publisher=None):
         self.plan, self.robots, self.grippers = plan, robots, grippers
+        self.mode = mode                                # joint impedance (default) or position following
+        self.publisher = publisher                      # StatePublisher: the data recorder watches the replay (never raises)
         self.clock, self.sleep, self.emit = clock, sleep, emit
         self.arms = [_Arm(arm, robots[arm], plan) for arm in plan.arms]     # left first, as the start-up order needs
         self.phase_log = []
@@ -397,7 +401,7 @@ class Player:
         track_limit = config.get('max_tracking_error_rad')
         ramp = self.ramp_seconds(q0)
         for arm in self.arms:
-            measured = arm.robot.enable(period)
+            measured = arm.robot.enable(period, **enable_options(self.mode))
             arm.q0 = np.clip(np.asarray(measured, dtype=float), arm.model.lower, arm.model.upper)
             arm.delta = arm.path[0]-arm.q0
             arm.cmd = arm.q0.copy()
@@ -482,6 +486,7 @@ class Player:
                 arm.robot.send(arm.cmd, limit_dt=limit_dt, step_started_at=now)
                 arm.log.append((arm.cmd.copy(), arm.fb.copy()))
             self.phase_log.append((executed, now-started, play_s))
+            self._publish(step, executed)
             if completed:
                 break
             step += 1
@@ -490,6 +495,15 @@ class Player:
             if wait > 0:
                 self.sleep(wait)
         return self.result(completed)
+
+    def _publish(self, step, phase):
+        """What this step commanded and measured, in the format of the teleop state stream (see state_stream.py)."""
+        if self.publisher is None:
+            return
+        arms = {arm.key: {'state': phase.upper(), 'cmd_deg': [round(float(v), 4) for v in np.rad2deg(arm.cmd)],
+                          'meas_deg': [round(float(v), 4) for v in np.rad2deg(arm.fb)]} for arm in self.arms}
+        grippers = gripper_entries(self.grippers.snapshot()) if self.grippers is not None else None
+        self.publisher.publish_arms(step, arms, grippers, phase=phase)
 
     def result(self, completed):
         out = {'completed': completed, 'steps': len(self.phase_log), 'speed': self.plan.speed, 'arms': {}}
@@ -589,6 +603,12 @@ def main(argv=None):
     parser.add_argument('--speed', type=float, default=1.0, help=f'timing factor {MIN_SPEED:g}..{MAX_SPEED:g} (default 1)')
     parser.add_argument('--from-s', type=float, help='segment start, seconds from the start of the trace file (default: first Grip-follow)')
     parser.add_argument('--to-s', type=float, help='segment end, seconds from the start of the trace file (default: last movement)')
+    parser.add_argument('--from-time', type=float, help='segment start as the trace rows\' own time_s (an episode.json source.time_s)')
+    parser.add_argument('--to-time', type=float, help='segment end as the trace rows\' own time_s')
+    parser.add_argument('--servo-mode', choices=sorted(SERVO_STATES), default='impedance',
+                        help='joint impedance (default, what a teleop run used) or position following')
+    parser.add_argument('--publish-state', metavar='HOST:PORT',
+                        help='send every step to this UDP address in the teleop state format, with the phase (the GUI\'s replay recording)')
     parser.add_argument('--arms', choices=('auto', 'both', 'right', 'left'), default='auto',
                         help='which arms to replay (default auto: the ones that moved in the segment)')
     parser.add_argument('--no-gripper', action='store_true', help='do not replay the gripper presses (and do not open the gripper port)')
@@ -599,6 +619,10 @@ def main(argv=None):
     period = 1/models['B'].config['rate_hz']
     try:
         trace = load_trace(args.trace) if args.trace and args.trace != 'latest' else find_latest()
+        if args.from_time is not None:
+            args.from_s = args.from_time-float(trace.t[0])
+        if args.to_time is not None:
+            args.to_s = args.to_time-float(trace.t[0])
         segment = pick_segment(trace, args.from_s, args.to_s, args.arms)
         plan = build_plan(trace, segment, models, period, args.speed)
     except (PlaybackError, OSError, ValueError) as error:
@@ -608,21 +632,24 @@ def main(argv=None):
     if not args.enable_motion:
         print('\n离线计划，没有连接控制器、没有发任何指令。加 --enable-motion 才会让手臂动。', flush=True)
         return 0
-    return execute(plan, profile, models, args.no_gripper)
+    return execute(plan, profile, models, args.no_gripper, mode=args.servo_mode, publish=args.publish_state)
 
 
 def execute(plan, profile, models, no_gripper=False, clock=time.monotonic, sleep=time.sleep, directory=None,
-            open_robots=open_robots, bank_class=GripperBank):
+            open_robots=open_robots, bank_class=GripperBank, mode='impedance', publish=None):
     """Connect, check, enable, replay, stop. Returns the exit code (0 = the path was replayed to the end)."""
     def terminate(signum, frame):
         raise KeyboardInterrupt
     previous_handler = signal.signal(signal.SIGTERM, terminate)
-    robots = owner = grippers = player = None
+    robots = owner = grippers = player = publisher = None
     result = {'completed': False, 'steps': 0, 'speed': plan.speed, 'arms': {}}
     stopped = None
     try:
         robots, owner, q0 = open_robots(profile, plan.arms, models)
-        player = Player(plan, robots, None, clock, sleep)
+        if publish:
+            publisher = StatePublisher(publish, 'hardware')       # before anything is enabled, like drive.py
+            print(f'状态广播：每一步把关节、夹爪和回放阶段发到 UDP {publish}（给数据采集用）。', flush=True)
+        player = Player(plan, robots, None, clock, sleep, mode=mode, publisher=publisher)
         player.check_start(q0)                                  # nothing is enabled yet
         settings = profile['gripper']
         pressed = [arm for arm in plan.arms if plan.initial.get(arm) == 'close' or any(a == arm for _, a, _ in plan.events)]
@@ -638,7 +665,8 @@ def execute(plan, profile, models, no_gripper=False, clock=time.monotonic, sleep
         ramp = player.ramp_seconds(q0)
         for arm in player.arms:
             announce_enable(arm.model, arm.robot.info, q0[arm.key],
-                            other_arm=f'先用 {ramp:.1f} s 走到路径起点 {np.round(np.rad2deg(arm.path[0]), 1).tolist()}°，再回放。')
+                            other_arm=f'先用 {ramp:.1f} s 走到路径起点 {np.round(np.rad2deg(arm.path[0]), 1).tolist()}°，再回放。',
+                            mode=mode)
         print('两条臂一起使能、一起停；走到起点的直线途中没有互撞保护，手和身体都要让开。急停在手边。', flush=True)
         result = player.run(q0)
     except KeyboardInterrupt:
@@ -649,6 +677,8 @@ def execute(plan, profile, models, no_gripper=False, clock=time.monotonic, sleep
         signal.signal(signal.SIGTERM, previous_handler)
         if robots is not None:
             close_all(robots, owner)
+        if publisher is not None:
+            publisher.close()
         if grippers is not None:
             try:
                 for line in grippers.close():

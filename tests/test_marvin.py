@@ -278,7 +278,7 @@ class FakeBackend:
     def controller_model(self): self._call('controller_model'); return self.controller
     def torque_limits(self): return list(TORQUE_MAX)
     def read_joints(self): return self.q.tolist()
-    def start_servo(self, period, hold): self._call('start_servo'); self.hold = list(hold)
+    def start_servo(self, period, hold, mode='impedance'): self._call('start_servo'); self.hold = list(hold); self.mode = mode
     def send_joints(self, q): self.sent.append(list(q))
     def motion_error(self): return self.error
     def stop_servo(self): self._call('stop_servo')
@@ -733,6 +733,145 @@ class ServoOffTests(FakeSdkCase):
         self.assertIn('没有发送指令', printed[-1])
 
 
+class PositionModeTests(FakeSdkCase):
+    """enable(mode='position'): state 1, the stiff mode for a heavy load: the same hold, tool and checks, no impedance gains."""
+
+    def enabled_robot(self):
+        robot = self.robot()
+        robot.connect()
+        robot.enable(0.01, mode='position')
+        return robot
+
+    def sends(self):
+        return [entry[1] for entry in self.sdk.log if entry[0] == 'send']
+
+    def step(self, robot):
+        self.clock.now += 0.01
+        return robot.feedback()
+
+    def test_the_hold_and_tool_are_written_then_state_1_without_the_impedance_gains(self):
+        robot = self.enabled_robot()
+        first, second = self.sends()[:2]
+        self.assertEqual([item[0] for item in first], ['set_vel_acc', 'set_joint_cmd_pose', 'set_tool'])
+        np.testing.assert_allclose(first[1][2], self.q_deg)
+        self.assertEqual([(item[0], item[2]) for item in second], [('set_state', 1)])
+        self.assertEqual(self.sdk.states[1]['cur_state'], 1)
+        self.assertEqual(self.sdk.inputs[1]['imp_type'], 0)
+        self.assertEqual(self.sdk.inputs[1]['joint_k'], [0.0]*7)          # the gains were never written
+        self.assertEqual(self.sdk.commanded_arms(), {'B'})
+        self.assertEqual(self.sdk.states[0]['cur_state'], 0)
+        self.assertEqual(robot.mode, 'position')
+
+    def test_the_configured_tool_goes_to_the_controller_with_the_hold(self):
+        self.profile['tool']['B'] = {'mass_kg': 4.15, 'com_mm': [-30.0, 6.0, 118.0]}      # the hand and a 3 kg dumbbell
+        self.enabled_robot()
+        np.testing.assert_allclose(self.sdk.inputs[1]['tool_dyn'], [4.15, -30.0, 6.0, 118.0, 0, 0, 0, 0, 0, 0], atol=1e-5)
+
+    def test_a_tool_the_controller_did_not_take_refuses_position_mode_too(self):
+        self.sdk.ignore_tool = True
+        self.profile['tool']['B'] = {'mass_kg': 4.15, 'com_mm': [-30.0, 6.0, 118.0]}
+        robot = self.robot()
+        robot.connect()
+        with self.assertRaises(RuntimeError):
+            robot.enable(0.01, mode='position')
+        self.assertEqual(self.sdk.states[1]['cur_state'], 0)
+        self.assertEqual([(item[0], item[2]) for batch in self.sends() for item in batch if item[0] == 'set_state'], [])
+
+    def refused(self, text):
+        robot = self.robot()
+        robot.connect()
+        with self.assertRaises(RuntimeError) as raised:
+            robot.enable(0.01, mode='position')
+        self.assertIn(text, str(raised.exception))
+        self.assertEqual([item for batch in self.sends() for item in batch if item[0] == 'set_state'], [])
+        self.assertEqual(robot.close(), [])
+
+    def test_refused_in_emergency_stop(self):
+        self.sdk.states[1].update(cur_state=100, err_code=13)
+        self.refused('急停')
+
+    def test_refused_with_a_servo_error(self):
+        self.sdk.ints['SERVO1ERR3'] = 0x7305
+        self.refused('0x7305')
+
+    def test_refused_when_the_arm_is_already_enabled(self):
+        self.sdk.states[1]['cur_state'] = 3
+        self.refused('不进入位置模式')
+
+    def test_a_rejected_switch_is_reported_and_the_arm_set_to_servo_off(self):
+        self.sdk.reject_state = 1
+        robot = self.robot()
+        robot.connect()
+        with self.assertRaises(RuntimeError) as raised:
+            robot.enable(0.01, mode='position')
+        self.assertIn('请求进位置失败', str(raised.exception))
+        self.assertEqual(robot.close(), [])
+        self.assertEqual(self.sends()[-1], [('set_state', 'B', 0)])
+
+    def test_leaving_position_mode_while_running_is_a_fault(self):
+        robot = self.enabled_robot()
+        self.step(robot)
+        self.sdk.states[1]['cur_state'] = 3
+        with self.assertRaises(RuntimeError) as raised:
+            self.step(robot)
+        self.assertIn('位置模式过程中', str(raised.exception))
+
+    def test_commands_stream_as_degrees_and_stop_holds_then_brakes(self):
+        robot = self.enabled_robot()
+        target = self.model.home.copy()
+        target[6] += 0.001
+        self.step(robot)
+        robot.send(target, limit_dt=0.01, step_started_at=self.clock.now)
+        np.testing.assert_allclose(self.sends()[-1][0][2], np.rad2deg(target))
+        self.sdk.joints[1][6] += 0.4
+        self.assertEqual(close_shielded(robot), [])
+        sends = self.sends()
+        np.testing.assert_allclose(sends[-2][0][2], self.sdk.joints[1])
+        self.assertEqual(sends[-1], [('set_state', 'B', 0)])
+        self.assertEqual(self.sdk.states[1]['cur_state'], 0)
+
+    def test_the_torque_guard_applies_in_position_mode(self):
+        robot = self.enabled_robot()
+        self.sdk.torque = [0.5, 0.5, 0.5, 26.0, 0.5, 0.5, 0.5]            # J4: 26 > 0.7 x 35 = 24.5
+        with self.assertRaises(RuntimeError) as raised:
+            for _ in range(5):
+                self.step(robot)
+        self.assertIn('J4', str(raised.exception))
+
+    def test_an_unknown_mode_is_refused_before_anything_is_sent(self):
+        robot = self.robot()
+        robot.connect()
+        with self.assertRaises(ValueError):
+            robot.enable(0.01, mode='torque')
+        self.assertEqual(self.sends(), [])
+
+    def test_the_announcement_names_the_mode(self):
+        out = io.StringIO()
+        info = {'controller_version': 100343024, 'state': 0, 'error': 0}
+        with redirect_stdout(out):
+            drive.announce_enable(self.model, info, self.model.home, mode='position')
+            drive.announce_enable(self.model, info, self.model.home)
+        position, impedance = out.getvalue().split('已连接')[1:]
+        self.assertIn('位置模式', position)
+        self.assertNotIn('刚度', position)
+        self.assertIn('关节阻抗', impedance)
+
+class ServoOffLeftArmTests(FakeSdkCase):
+    """servo_off --arm A / both: the left arm is held and servoed off on its own, and only commanded when it needs it."""
+
+    def test_the_left_arm_in_impedance_is_held_then_switched_servo_off(self):
+        from marvin_arm.companion import companion_profile
+        from marvin_arm.servo_off import servo_off
+        self.sdk.states[0]['cur_state'] = 3
+        backend = MarvinBackend(companion_profile(self.profile), self.sdk, clock=self.clock, sleep=self.sleep)
+        printed = []
+        state, error = servo_off(backend, printed.append)
+        self.assertEqual((state, error), (0, 0))
+        self.assertEqual(self.sdk.commanded_arms(), {'A'})
+        self.assertEqual([entry[1] for entry in self.sdk.log if entry[0] == 'send'][-1], [('set_state', 'A', 0)])
+        self.assertIn('左臂 A', printed[0])
+
+
 class TorqueGuardTests(FakeSdkCase):
     """teleop.max_torque_fraction: stop when a joint carries most of its rated torque for a moment."""
 
@@ -931,6 +1070,21 @@ class CompanionTests(FakeSdkCase):
 
     def sends(self):
         return [entry[1] for entry in self.sdk.log if entry[0] == 'send']
+
+    def test_the_left_arm_can_be_enabled_in_position_mode(self):
+        _, arm = self.make(offset_deg=(30, 0, 0, 0, 0, 0, 0))
+        arm.mode = 'position'
+        arm.start(self.clock.now)
+        states = [(item[1], item[2]) for batch in self.sends() for item in batch if item[0] == 'set_state']
+        self.assertEqual(states, [('A', 1)])
+        self.assertEqual(arm.robot.mode, 'position')
+        self.assertFalse(any(item[0] == 'set_impedance_type' for batch in self.sends() for item in batch))
+
+    def test_the_left_arm_is_enabled_in_impedance_by_default(self):
+        _, arm = self.make(offset_deg=(30, 0, 0, 0, 0, 0, 0))
+        arm.start(self.clock.now)
+        states = [(item[1], item[2]) for batch in self.sends() for item in batch if item[0] == 'set_state']
+        self.assertEqual(states, [('A', 3)])
 
     def test_profile_is_the_left_arm_with_its_own_home_and_a_downward_base(self):
         profile = companion_profile(self.profile)
@@ -1448,7 +1602,7 @@ class DriveHarness(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, \
                 patch.object(drive, 'MarvinModel', lambda: model), \
                 patch.object(drive, 'MarvinRobot', lambda m: MarvinRobot(m, backend)), \
-                patch.object(drive, 'open_companion', lambda robot, profile, period: left), \
+                patch.object(drive, 'open_companion', lambda robot, profile, period, **kw: left), \
                 patch.object(drive, 'open_second_source', lambda first, side, timeout: left_source or IdleSource()), \
                 patch.object(drive, 'open_left_channel', lambda robot, profile, period, src, **kw: left), \
                 patch.object(drive, 'open_pico_source', lambda side, timeout: source or IdleSource()), \
@@ -1475,6 +1629,16 @@ class LoopTests(DriveHarness):
         self.assertIn('start_servo', backend.calls)
         self.assertIn('即将进入关节阻抗', printed)
         self.assertNotIn('输入 ENABLE', printed)
+
+    def test_servo_mode_position_enables_in_position_mode_and_says_so(self):
+        _, backend, rows, printed = self.run_drive(extra=('--servo-mode', 'position'))
+        self.assertEqual(backend.mode, 'position')
+        self.assertIn('即将进入位置模式', printed)
+        self.assertNotIn('即将进入关节阻抗', printed)
+
+    def test_the_default_servo_mode_is_impedance(self):
+        _, backend, rows, printed = self.run_drive()
+        self.assertEqual(backend.mode, 'impedance')
 
     def test_without_seconds_it_runs_until_ctrl_c(self):
         self.assertIsNone(load_settings()['runtime']['default_run_seconds'])
@@ -1879,7 +2043,7 @@ class LeftTeleopLoopTests(DriveHarness):
         with tempfile.TemporaryDirectory() as directory, \
                 patch.object(drive, 'MarvinModel', lambda: model), \
                 patch.object(drive, 'MarvinRobot', lambda m: MarvinRobot(m, backend)), \
-                patch.object(drive, 'open_left_channel', lambda robot, profile, period, src: left), \
+                patch.object(drive, 'open_left_channel', lambda robot, profile, period, src, **kw: left), \
                 patch.object(drive, 'open_second_source', lambda first, side, timeout: ScriptedController()), \
                 patch.object(drive, 'open_pico_source', lambda side, timeout: IdleSource()), \
                 patch.object(drive, 'remember_log_directory'), \
@@ -2028,10 +2192,10 @@ class GripperBankTests(unittest.TestCase):
         return GripperBank(settings, arms, bus=FakeGripperBus(self.log),
                            make_gripper=lambda lz, arm, address: FakeGripper(arm, address, self.log, None))
 
-    def test_addresses_are_left_1_right_2(self):
+    def test_addresses_are_left_2_right_1(self):   # swapped 2026-12-19: the wiring is the other way round
         bank = self.bank()
         bank.connect()
-        self.assertEqual({arm: g.address for arm, g in bank.grippers.items()}, {'A': 1, 'B': 2})
+        self.assertEqual({arm: g.address for arm, g in bank.grippers.items()}, {'A': 2, 'B': 1})
 
     def test_a_button_held_at_start_or_held_down_is_one_press_at_most(self):
         bank = self.bank(('B',))

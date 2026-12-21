@@ -295,6 +295,46 @@ class PlayerTests(PlayerCase):
         for arm in plan.arms:                                                    # as alike as the control period allows
             self.assertLess(result['arms'][arm]['vs_original_max_deg'], 1.0)
 
+    def test_every_step_is_published_in_the_teleop_state_format_with_the_phase(self):
+        """The GUI's replay recording: it starts at 'settle' and stops at 'finish', and reads the same arms/cmd/meas fields."""
+        class Spy:
+            def __init__(self): self.sent = []
+            def publish_arms(self, seq, arms, grippers, time_s=None, phase=None): self.sent.append((seq, arms, grippers, phase))
+        from data_collect import features
+        plan = self.plan()
+        player, q0 = self.player(plan)
+        player.publisher = Spy()
+        player.check_start(q0)
+        player.run(q0)
+        self.closer()
+        sent = player.publisher.sent
+        self.assertEqual(len(sent), len(player.phase_log))
+        phases = [phase for _, _, _, phase in sent]
+        self.assertEqual([p for i, p in enumerate(phases) if i == 0 or p != phases[i-1]], ['settle', 'play', 'finish'])
+        message = {'arms': sent[len(sent)//2][1], 'grippers': None}
+        state, action, flags = features.vectors(message)                    # the recorder accepts it as it is
+        self.assertEqual((state.shape, action.shape), ((16,), (16,)))
+        self.assertFalse(flags['state_from_command'])
+        np.testing.assert_allclose(action[8:15], sent[len(sent)//2][1]['B']['cmd_deg'])
+
+    def test_position_mode_is_used_when_asked(self):
+        plan = self.plan()
+        robots, owner, q0 = self.open(arms=plan.arms)
+        player = playback.Player(plan, robots, None, self.clock, self.sleep, emit=self.emitted.append, mode='position')
+        player.check_start(q0)
+        player.run(q0)
+        playback.close_all(robots, owner, emit=lambda *_: None)
+        self.assertEqual([state for _, state in self.sent_states() if state != 0], [1, 1])
+
+    def test_from_time_and_to_time_are_the_trace_rows_own_clock(self):
+        path = write_trace(self.dir/'drive-1.jsonl')
+        trace = playback.load_trace(path)
+        t0 = float(trace.t[0])
+        with redirect_stdout(io.StringIO()) as out:
+            code = playback.main(['--trace', str(path), '--arms', 'both', '--from-time', str(t0+1.0), '--to-time', str(t0+2.0)])
+        self.assertEqual(code, 0, out.getvalue())
+        self.assertIn('1.0', out.getvalue())
+
     def test_it_goes_to_the_first_pose_first_with_a_gentle_ramp_and_waits_there(self):
         self.sdk.joints[1] = list(np.array(RIGHT_HOME)+[0, 0, 0, 0, 0, 0, 0]+np.array([30, 0, 0, 0, 0, 0, 0]))
         plan = self.plan(left=(0,)*7)

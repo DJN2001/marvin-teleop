@@ -29,10 +29,11 @@ from .control import ArmSession
 from .grip_log import GripLogger
 from .gripper import ACTION_TEXT, KEYS as GRIPPER_KEYS, NAMES as GRIPPER_NAMES, GripperBank
 from .model import MarvinModel, ModelNotProvided
-from .robot import MarvinRobot, close_shielded, describe_state, exit_text
+from .robot import SERVO_STATES, SERVO_TEXT, MarvinRobot, close_shielded, describe_state, enable_options, exit_text
 from .runtime_io import RuntimeOutput
 from .trace_report import print_report
 from .settings import load_pico_settings
+from .state_stream import StatePublisher, parse_address
 from .sdk import ROOT
 
 
@@ -70,13 +71,16 @@ def cleanup_message(message):
             pass
 
 
-def announce_enable(model, info, q, other_arm='另一条臂不会收到任何指令。'):
+def announce_enable(model, info, q, other_arm='另一条臂不会收到任何指令。', mode='impedance'):
     """Print what is about to be enabled. There is no prompt: --enable-motion is the operator's go-ahead."""
     side = {'A': '左臂 A', 'B': '右臂 B'}[model.profile['arm']]
     tool = model.profile['tool'][model.profile['arm']]
     tool_text = ('空载（没有设置工具）' if tool is None else
                  f"工具 {tool['mass_kg']:g} kg，质心 {tool['com_mm']} mm（法兰系）")
-    what = f"即将进入关节阻抗：刚度 {model.profile['servo']['joint_stiffness_nm_per_deg']} N·m/°，"
+    if mode == 'position':
+        what = '即将进入位置模式（状态 1，刚性跟随，碰到东西不会让开）：'
+    else:
+        what = f"即将进入关节阻抗：刚度 {model.profile['servo']['joint_stiffness_nm_per_deg']} N·m/°，"
     print(f"已连接：控制器 {info.get('controller_version')}，{side}，{describe_state(info.get('state'), info.get('error'))}。\n"
           f"当前关节（度）：{np.round(np.rad2deg(q), 2).tolist()}\n"
           f"{what}{tool_text}，"
@@ -94,7 +98,16 @@ def main():
     parser.add_argument('--log-dir', type=Path, help='directory for Grip-triggered captures')
     parser.add_argument('--profile', action='store_true', help='save CPU profiling beside the trace (.prof)')
     parser.add_argument('--no-gripper', action='store_true', help='do not open the gripper port (config gripper)')
+    parser.add_argument('--servo-mode', choices=sorted(SERVO_STATES), default='impedance',
+                        help='how the arms are enabled: joint impedance (default) or position following (stiff)')
+    parser.add_argument('--publish-state', metavar='HOST:PORT',
+                        help='send each cycle\'s joints and gripper state to this UDP address (data recorder; see state_stream.py)')
     args = parser.parse_args()
+    if args.publish_state:
+        try:
+            parse_address(args.publish_state)
+        except ValueError as error:
+            parser.error(str(error))
     try:
         model = MarvinModel()
     except ModelNotProvided as error:
@@ -115,7 +128,7 @@ def main():
     def terminate(signum, frame):
         raise KeyboardInterrupt
     signal.signal(signal.SIGTERM, terminate)
-    source = robot = left = logger = output = grippers = None
+    source = robot = left = logger = output = grippers = publisher = None
     profiler = cProfile.Profile() if args.profile else None
     profile_output = None
     last_now, exit_reason = None, 'program_exit'
@@ -144,11 +157,11 @@ def main():
                                        '请先用 python -m marvin_arm.joint_move --to 把它移回起始姿态附近')
                 announce_enable(model, robot.info, initial_q, other_arm=(
                     '左臂 A 也会同时使能，由左手柄控制（两条臂一起使能、一起停）。' if left_source is not None
-                    else '另一条臂不会收到任何指令。'))
-                print(f'准备使能 Marvin {model.profile["arm"]} 臂（关节阻抗）：按{hand}手柄 {home_key} 回起始位置，{gripper_key} 开合夹爪；'
+                    else '另一条臂不会收到任何指令。'), mode=args.servo_mode)
+                print(f'准备使能 Marvin {model.profile["arm"]} 臂（{SERVO_TEXT[args.servo_mode] if args.servo_mode == "position" else "关节阻抗"}）：按{hand}手柄 {home_key} 回起始位置，{gripper_key} 开合夹爪；'
                       '按住 Grip 跟随；Ctrl+C 停止，停止时原地保持后下伺服（抱闸）。', flush=True)
                 if left_source is not None:
-                    left = open_left_channel(robot, model.profile, period, left_source)
+                    left = open_left_channel(robot, model.profile, period, left_source, mode=args.servo_mode)
                     # Refuse before anything is enabled: a faulty arm or an unsafe path stops the whole start.
                     problem = left.problem()
                     if problem:
@@ -157,7 +170,7 @@ def main():
                           f'离起始姿态 {left.distance_deg(left.q0):.1f}°，'
                           + ('使能后自动回起始姿态。' if left.auto_home else f'使能后原地保持，按 {left.home_key} 才回位。'), flush=True)
                 elif runtime['auto_home_left_arm']:
-                    left = open_companion(robot, model.profile, period)
+                    left = open_companion(robot, model.profile, period, mode=args.servo_mode)
                     if left.needed:
                         # Refuse before anything is enabled: an unsafe path or a faulty arm stops the whole start.
                         problem = left.problem()
@@ -199,6 +212,11 @@ def main():
             # ServoJ starts. Once enabled, only lightweight state setup precedes
             # the first loop command; refreshed feedback/calibrated DH win over
             # the earlier read-only connection sample.
+            if args.publish_state:
+                publisher = StatePublisher(args.publish_state, 'hardware' if robot is not None
+                                           else 'pico-preview' if source is not None else 'simulation',
+                                           trace=out.name if trace_settings['enabled'] else None)
+                print(f'状态广播：每个控制周期把关节和夹爪状态发到 UDP {args.publish_state}（给数据采集用）。', flush=True)
             gripper_settings = model.profile['gripper']
             if source is not None and gripper_settings['enabled'] and not args.no_gripper:
                 grippers = GripperBank(gripper_settings, (main_arm, 'A') if left_source is not None else (main_arm,))
@@ -216,7 +234,7 @@ def main():
                 if left is not None and left.needed:
                     left.start(time.monotonic())      # the helper arm first: if it fails the teleoperated arm is never enabled
                 # The arm may sit a hair past a soft limit; plan from the limit (the hold itself was sent as measured).
-                session.q = np.clip(np.asarray(robot.enable(period), dtype=float), model.lower, model.upper)
+                session.q = np.clip(np.asarray(robot.enable(period, **enable_options(args.servo_mode)), dtype=float), model.lower, model.upper)
                 session.reset_controller()
                 if runtime['auto_home'] and not session.start_home(time.monotonic()):
                     print(session.home_refused or '没有开始自动回位', flush=True)
@@ -307,6 +325,8 @@ def main():
                     for text in grippers.drain():
                         output.message(text)
                     snapshot['grippers'] = grippers.snapshot()
+                if publisher is not None:
+                    publisher.publish(count, snapshot, main_arm, time_s=now)   # never raises
                 if logger is not None:
                     logger.record(now, frame, headset, snapshot, feedback, command_sent)
                     logger.report(output.message)
@@ -378,6 +398,8 @@ def main():
                         cleanup_message(f'夹爪关闭出错：{type(error).__name__}: {error}')
                 if source is not None:
                     source.close()
+                if publisher is not None:
+                    publisher.close()
             finally:
                 try:
                     if logger is not None:

@@ -6,8 +6,10 @@ All vendor calls go through MarvinBackend, over the vendored Tianji SDK (fx_robo
 100343014, UDP to the controller). Tests drive MarvinRobot with a fake backend and MarvinBackend with
 a fake SDK module.
 
-Unlike JAKA, enabling is a command here: set_state(3) puts the arm into joint impedance (the only servo mode of this
-project: position following was removed 2026-12-18, the user wants teleoperation in impedance only). So the
+Unlike JAKA, enabling is a command here: set_state(3) puts the arm into joint impedance (the default) or, when the
+operator picks it, set_state(1), position following (stiff: a load does not make the arm sag, and it does not give way
+when it meets something; the torque it needs is the same; position mode was removed 2026-12-18 and is back
+2026-12-19 as a switchable mode at the user's request). So the
 program only does it after checks, from a verified hold at the measured joints, and leaves by holding
 and setting state 0 (servo off, brakes on). Only the configured arm is ever commanded.
 """
@@ -22,9 +24,18 @@ import numpy as np
 
 from .sdk import load_sdk
 
-STATE_IDLE, STATE_TORQUE, STATE_ERROR = 0, 3, 100
+STATE_IDLE, STATE_POSITION, STATE_TORQUE, STATE_ERROR = 0, 1, 3, 100
 IMPEDANCE_JOINT = 1
 # What the program can enable: the controller state it asks for and how the operator hears about it.
+SERVO_STATES = {'impedance': STATE_TORQUE, 'position': STATE_POSITION}
+SERVO_TEXT = {'impedance': '阻抗', 'position': '位置模式'}
+
+
+def enable_options(mode):
+    """Keyword arguments for MarvinRobot.enable: none for impedance (the default), so impedance runs call it as before."""
+    if mode not in SERVO_STATES:
+        raise ValueError(f'mode must be one of {sorted(SERVO_STATES)}')
+    return {} if mode == 'impedance' else {'mode': mode}
 STATE_TEXT = {0: '下伺服', 1: '位置跟随', 2: 'PVT', 3: '扭矩/阻抗', 4: '协作释放', 100: '报错，需清错',
               101: '正在切换到位置', 102: '正在切换到PVT', 103: '正在切换到扭矩'}
 # From the SDK README (ARM_ERR_*), shown with every arm error code.
@@ -59,7 +70,8 @@ class MarvinBackend:
       identity()                 dict with 'type', 'dof', 'controller_version', 'state', 'error'
       controller_model()         DH rows, flange row and joint limits as stored on the controller
       read_joints()              measured joints of this arm
-      start_servo(period, hold)  verified hold at `hold`, then joint impedance (state 3, type 1)
+      start_servo(period, hold)  verified hold at `hold`, then joint impedance (state 3, type 1); with mode='position'
+                                 position following (state 1) instead, without the impedance gains
       send_joints(q)             one absolute joint target
       motion_error()             None, or a string describing a controller problem
       stop_servo()               hold at the measured joints, then state 0; tries both steps
@@ -81,6 +93,7 @@ class MarvinBackend:
         self.latest = None   # this arm's part of the last fresh subscription, for the trace
         self.connected = self.servo_requested = self.servo_active = False
         self.servo_state = STATE_TORQUE          # the state start_servo asked for (motion_error watches for it)
+        self.servo_mode = 'impedance'
         self.last_serial = self.last_serial_change = None
 
     # --- low level -------------------------------------------------------------------------
@@ -241,9 +254,15 @@ class MarvinBackend:
     def servo_errors(self):
         return [self._parameter(f'SERVO{self.index}ERR{joint}', 'int') for joint in range(7)]
 
-    def start_servo(self, period, hold):
-        """Verified hold at `hold`, then joint impedance (state 3, type 1). Teleoperation uses impedance only (user 2026-12-18)."""
-        target, name = STATE_TORQUE, '阻抗'
+    def start_servo(self, period, hold, mode='impedance'):
+        """Verified hold at `hold`, then the controller state of `mode`: joint impedance (3, type 1) or position following (1).
+
+        Position mode is for a load the impedance gains would let sag (a dumbbell): the drives hold the commanded joints
+        stiffly. It needs the same setup but for the impedance gains, and the torque the arm has to produce is the same
+        (the torque guard in MarvinRobot.feedback applies to both)."""
+        if mode not in SERVO_STATES:
+            raise ValueError(f'mode must be one of {sorted(SERVO_STATES)}')
+        target, name = SERVO_STATES[mode], SERVO_TEXT[mode]
         data = self._fresh()
         state, error = self._status(data)
         if state != STATE_IDLE or error:
@@ -264,30 +283,32 @@ class MarvinBackend:
         # The tool goes in the same batch, before the state switch: a controller without the tool's dynamics would
         # hold the arm against a weight it does not know about (and may refuse impedance, ARM_ERR_RequestSensorMode).
         # Its position offset (TCP) stays zero: the IK works on the flange.
-        self._send(('set_vel_acc', velocity, acceleration), ('set_joint_kd_params', list(stiffness), list(damping)),
-                   ('set_joint_cmd_pose', hold_deg.tolist()), ('set_tool', [0.0]*6, tool))
+        batch = [('set_vel_acc', velocity, acceleration)]
+        if mode == 'impedance':
+            batch.append(('set_joint_kd_params', list(stiffness), list(damping)))
+        self._send(*batch, ('set_joint_cmd_pose', hold_deg.tolist()), ('set_tool', [0.0]*6, tool))
 
         def stored(data):
             inputs = data['inputs'][self.index]
             return (np.max(np.abs(np.asarray(inputs['joint_cmd_pos'])-hold_deg)) <= DEG_TOLERANCE
                     and inputs['joint_vel_ratio'] == velocity and inputs['joint_acc_ratio'] == acceleration
-                    and np.max(np.abs(np.asarray(inputs['joint_k'])-stiffness)) <= GAIN_TOLERANCE
-                    and np.max(np.abs(np.asarray(inputs['joint_d'])-damping)) <= GAIN_TOLERANCE
+                    and (mode != 'impedance' or (np.max(np.abs(np.asarray(inputs['joint_k'])-stiffness)) <= GAIN_TOLERANCE
+                                                 and np.max(np.abs(np.asarray(inputs['joint_d'])-damping)) <= GAIN_TOLERANCE))
                     and np.max(np.abs(np.asarray(inputs['tool_dyn'])-tool)) <= TOOL_TOLERANCE
                     and np.max(np.abs(np.asarray(inputs['tool_kine']))) <= TOOL_TOLERANCE)
-        self._wait(stored, '写入保持指令、阻抗参数和工具参数')
+        self._wait(stored, '写入保持指令、'+('阻抗参数和' if mode == 'impedance' else '')+'工具参数')
         # From here close() sets state 0 even if the switch fails half way.
         self.servo_requested = True
-        self.servo_state = target
-        self._send(('set_state', target), ('set_impedance_type', IMPEDANCE_JOINT))
+        self.servo_state, self.servo_mode = target, mode
+        self._send(('set_state', target), *([('set_impedance_type', IMPEDANCE_JOINT)] if mode == 'impedance' else []))
         self._wait(lambda data: (self._status(data) == (target, 0)
-                                 and data['inputs'][self.index]['imp_type'] == IMPEDANCE_JOINT),
-                   '进入关节阻抗')
+                                 and (mode != 'impedance' or data['inputs'][self.index]['imp_type'] == IMPEDANCE_JOINT)),
+                   '进入关节阻抗' if mode == 'impedance' else '进入位置模式')
         self.servo_active = True
 
     def send_joints(self, q):
         if not self.servo_active:
-            raise RuntimeError('Marvin 关节阻抗尚未启动')
+            raise RuntimeError(f'Marvin {"关节阻抗" if self.servo_mode == "impedance" else "位置模式"}尚未启动')
         values = [float(value) for value in np.rad2deg(np.asarray(q, dtype=float))]
         if len(values) != 7 or not all(np.isfinite(values)):
             raise ValueError('Marvin joint vector must contain seven finite angles')
@@ -298,7 +319,7 @@ class MarvinBackend:
         if error or state == STATE_ERROR:
             return describe_state(state, error)
         if self.servo_active and state != self.servo_state:
-            return f'阻抗过程中{describe_state(state, error)}'
+            return f'{SERVO_TEXT[self.servo_mode]}过程中{describe_state(state, error)}'
         return None
 
     def stop_servo(self):
@@ -380,6 +401,7 @@ class MarvinRobot:
         self.last_feedback = self.last_send = self.last_q = self.feedback_q = None
         self.last_step_started_at = None
         self.commands_sent = 0
+        self.mode = 'impedance'
         self.info = self.model_check = self.last_sample = None
         self.torque_limits, self.torque_strikes = None, 0
         # Set by close(): True when a state change had been requested, so a hold and servo off were sent.
@@ -404,10 +426,12 @@ class MarvinRobot:
                                f'{np.round(np.rad2deg(q), 2).tolist()}')
         return q
 
-    def enable(self, period=0.01):
-        """Check, then switch the arm on in joint impedance."""
+    def enable(self, period=0.01, mode='impedance'):
+        """Check, then switch the arm on in joint impedance (default) or, for a heavy load, in position following."""
         if not self.connected:
             raise RuntimeError('Connect and verify identity first')
+        if mode not in SERVO_STATES:
+            raise ValueError(f'mode must be one of {sorted(SERVO_STATES)}')
         if isinstance(period, bool) or not isinstance(period, Real) or not np.isfinite(period) or period <= 0:
             raise ValueError('Servo period must be finite and positive')
         if period > self.model.config['max_step_interval_s']:
@@ -425,7 +449,11 @@ class MarvinRobot:
         q = self.read_joints()
         # Mark before the first change so partial setup is also cleaned up.
         self.touched_control = True
-        self.backend.start_servo(period, q)
+        if mode == 'impedance':
+            self.backend.start_servo(period, q)
+        else:
+            self.backend.start_servo(period, q, mode=mode)
+        self.mode = mode
         q = self.feedback()
         self.enabled, self.period = True, period
         self.last_step_started_at = None
@@ -562,7 +590,7 @@ def exit_text(robot):
     """What close() actually did to the arm, for the operator."""
     if robot.stopped_servo:
         return f'机械臂已原地保持、下伺服（抱闸）并断开；累计发送 {robot.commands_sent} 条运动指令。'
-    return (f'没有切换机械臂状态（未进入阻抗），已断开；'
+    return (f'没有切换机械臂状态（未进入{"阻抗" if robot.mode == "impedance" else "位置模式"}），已断开；'
             f'累计发送 {robot.commands_sent} 条运动指令。')
 
 

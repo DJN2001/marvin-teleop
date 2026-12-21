@@ -1,11 +1,11 @@
-"""Move one joint by a fixed angle, or all joints to absolute angles, in joint impedance and leave it there.
+"""Move one joint by a fixed angle, or all joints to absolute angles, in joint impedance (default) or position mode and leave it there.
 
   python -m marvin_arm.joint_move --joint 1 --delta-deg 20
   python -m marvin_arm.joint_move --joint 1 --delta-deg -20   # back again
   python -m marvin_arm.joint_move --to "90, 90, -90, -90, 0, 0, 0"   # J1..J7 in degrees
   python -m marvin_arm.joint_move --arm A --joint 7 --delta-deg 5     # the left arm (default: the right arm B)
 
-MOVES THE ARM and ENABLES IT (joint impedance), without a prompt. The E-stop must be closed and
+MOVES THE ARM and ENABLES IT (joint impedance, or position mode with --servo-mode position), without a prompt. The E-stop must be closed and
 at hand. All joints ramp together along a straight line in joint space, hold the target for --hold-s
 while feedback is recorded, then the arm holds where it is, goes servo off (brakes on) and the
 connection is released. It does not return by itself. The ramp is slow enough for
@@ -24,7 +24,7 @@ import numpy as np
 from .companion import companion_profile
 from .drive import announce_enable
 from .model import MarvinModel
-from .robot import STATE_IDLE, MarvinRobot, close_shielded, describe_state, exit_text
+from .robot import SERVO_STATES, STATE_IDLE, MarvinRobot, close_shielded, describe_state, enable_options, exit_text
 from .sdk import ROOT, load_profile
 
 MAX_DELTA_DEG = 30.0          # --joint mode; larger moves need a reviewed change here, not a flag
@@ -63,6 +63,8 @@ def main():
     mode.add_argument('--to', nargs='+', metavar='DEG', help='absolute J1..J7 in degrees, e.g. "90, 90, -90, -90, 0, 0, 0"')
     parser.add_argument('--arm', choices=('A', 'B'), default='B',
                         help='A = left arm, B = right arm (default, the arm in config/marvin.json)')
+    parser.add_argument('--servo-mode', choices=sorted(SERVO_STATES), default='impedance',
+                        help='joint impedance (default) or position following (stiff, does not give way)')
     parser.add_argument('--delta-deg', type=float,
                         help=f'with --joint: angle to add to the current joint, 0 < |delta| <= {MAX_DELTA_DEG:g}')
     parser.add_argument('--ramp-s', type=float, help='ramp duration; default max(3, 2x the speed-limit ramp)')
@@ -134,8 +136,8 @@ def main():
         if state != STATE_IDLE or error:
             raise RuntimeError(f'{arm_name}{describe_state(state, error)}，本程序只从下伺服(0)且无错误开始；'
                                '请在 MarvinPlatform 点该臂的 Disable，确认状态 0 后断开再运行')
-        announce_enable(model, robot.info, q0)
-        robot.enable(period)
+        announce_enable(model, robot.info, q0, mode=args.servo_mode)
+        robot.enable(period, **enable_options(args.servo_mode))
         start = deadline = last = time.monotonic()
         step = 0
         while True:

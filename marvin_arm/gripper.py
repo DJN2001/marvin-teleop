@@ -2,7 +2,7 @@
 
 Right controller A toggles the right arm B's gripper, left controller X the left arm A's (user 2026-12-18): the first press
 closes (a current-limited grip, grip_current_a), the next one opens, and so on. Both grippers hang on one serial port,
-left A at address 1 and right B at address 2 (config gripper.address).
+left A at address 2 and right B at address 1 (config gripper.address; swapped 2026-12-19 to match the wiring).
 
 The bus is slow next to the 100 Hz arm loop (a grip is three request/reply exchanges), so one background thread owns it;
 the loop only hands over button readings and reads a snapshot. A gripper error is reported and never stops the arms.

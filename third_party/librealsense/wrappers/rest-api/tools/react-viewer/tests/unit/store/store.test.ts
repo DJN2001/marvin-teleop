@@ -1,0 +1,398 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { http, HttpResponse } from 'msw'
+import { server } from '../../mocks/server'
+import { useAppStore } from '@/store'
+import { firmwareStatus } from '@/api/types'
+import { resetStore, createMockDevice, createMockDeviceState, createMockSensor, createMockOption } from '../../utils/test-utils'
+import { mockDevice } from '../../mocks/fixtures/devices'
+import { mockDepthSensorProfiles, mockSensors } from '../../mocks/fixtures/sensors'
+
+describe('AppStore', () => {
+  beforeEach(() => {
+    resetStore()
+  })
+
+  describe('Firmware recommendation across enumeration', () => {
+    // The device-list endpoint never consults the online versions DB, so it reports
+    // neither a recommendation nor a status for any device.
+    function enumerateWith(firmwareVersion: string) {
+      const device = createMockDevice({
+        device_id: 'fw-1',
+        serial_number: 'fw-1',
+        firmware_version: firmwareVersion,
+      })
+      server.use(http.get('/api/v1/devices/', () => HttpResponse.json([device])))
+      return device
+    }
+
+    it('keeps a learned recommendation when the device list re-enumerates', async () => {
+      const device = enumerateWith('5.17.0.10')
+      useAppStore.setState({
+        devices: [device],
+        deviceStates: {
+          'fw-1': createMockDeviceState(device, { firmware: { recommended: '5.17.3.10' } }),
+        },
+      })
+
+      await useAppStore.getState().fetchDevices()
+
+      expect(useAppStore.getState().deviceStates['fw-1'].firmware?.recommended).toBe('5.17.3.10')
+    })
+
+    it('the verdict follows the installed version without being recomputed', async () => {
+      expect(firmwareStatus('5.17.0.10', '5.17.3.10')).toBe('outdated')
+      expect(firmwareStatus('5.17.3.10', '5.17.3.10')).toBe('up_to_date')
+      expect(firmwareStatus('5.17.3.25', '5.17.3.10')).toBe('up_to_date')
+      expect(firmwareStatus(undefined, '5.17.3.10')).toBe('unknown')
+      expect(firmwareStatus('5.17.3.10', undefined)).toBe('unknown')
+    })
+  })
+
+  describe('Initial State', () => {
+    it('starts with default values', () => {
+      const state = useAppStore.getState()
+      
+      expect(state.connection).toBe('starting')
+      expect(state.devices).toEqual([])
+      expect(state.deviceStates).toEqual({})
+      expect(state.isLoadingDevices).toBe(false)
+      expect(state.error).toBeNull()
+    })
+
+    it('starts in 2d view mode', () => {
+      const state = useAppStore.getState()
+
+      expect(state.viewMode).toBe('2d')
+    })
+
+    it('starts with chat closed', () => {
+      const state = useAppStore.getState()
+      
+      expect(state.isChatOpen).toBe(false)
+      expect(state.isChatAvailable).toBe(false)
+      expect(state.chatMessages).toEqual([])
+    })
+  })
+
+  describe('Connection State', () => {
+    it('sets connection state', () => {
+      useAppStore.getState().setConnected(true)
+      
+      expect(useAppStore.getState().connection).toBe('connected')
+      
+      useAppStore.getState().setConnected(false)
+      
+      expect(useAppStore.getState().connection).toBe('reconnecting')
+    })
+  })
+
+  describe('View Mode', () => {
+    it('switches to 3d', async () => {
+      await useAppStore.getState().setViewMode('3d')
+
+      expect(useAppStore.getState().viewMode).toBe('3d')
+    })
+
+    it('switches back to 2d', async () => {
+      await useAppStore.getState().setViewMode('3d')
+      await useAppStore.getState().setViewMode('2d')
+
+      expect(useAppStore.getState().viewMode).toBe('2d')
+    })
+  })
+
+  describe('Error Handling', () => {
+    it('sets error message', () => {
+      useAppStore.getState().setError('Something went wrong')
+      
+      expect(useAppStore.getState().error).toBe('Something went wrong')
+    })
+
+    it('clears error message', () => {
+      useAppStore.getState().setError('Error')
+      useAppStore.getState().clearError()
+      
+      expect(useAppStore.getState().error).toBeNull()
+    })
+  })
+
+  describe('Chat State', () => {
+    it('toggles chat open/closed', () => {
+      expect(useAppStore.getState().isChatOpen).toBe(false)
+      
+      useAppStore.getState().toggleChat()
+      expect(useAppStore.getState().isChatOpen).toBe(true)
+      
+      useAppStore.getState().toggleChat()
+      expect(useAppStore.getState().isChatOpen).toBe(false)
+    })
+
+    it('clears chat messages', () => {
+      useAppStore.setState({
+        chatMessages: [
+          { id: '1', role: 'user', content: 'Hello' },
+          { id: '2', role: 'assistant', content: 'Hi' },
+        ],
+      })
+      
+      useAppStore.getState().clearChat()
+      
+      expect(useAppStore.getState().chatMessages).toEqual([])
+    })
+  })
+
+  describe('Device States', () => {
+    it('stores device state by device_id', () => {
+      const device = createMockDevice()
+      const deviceState = createMockDeviceState(device, { isActive: true })
+      
+      useAppStore.setState({
+        devices: [device],
+        deviceStates: { [device.device_id]: deviceState },
+      })
+      
+      const state = useAppStore.getState()
+      expect(state.deviceStates[device.device_id]).toEqual(deviceState)
+    })
+
+    it('getActiveDevices returns only active devices', () => {
+      const device1 = createMockDevice({ device_id: 'device-1' })
+      const device2 = createMockDevice({ device_id: 'device-2' })
+      
+      const state1 = createMockDeviceState(device1, { isActive: true })
+      const state2 = createMockDeviceState(device2, { isActive: false })
+      
+      useAppStore.setState({
+        devices: [device1, device2],
+        deviceStates: {
+          [device1.device_id]: state1,
+          [device2.device_id]: state2,
+        },
+      })
+      
+      const activeDevices = useAppStore.getState().getActiveDevices()
+      expect(activeDevices).toHaveLength(1)
+      expect(activeDevices[0].device.device_id).toBe('device-1')
+    })
+
+    it('isAnyDeviceStreaming returns true when a device is streaming', () => {
+      const device = createMockDevice()
+      const deviceState = createMockDeviceState(device, { isActive: true, isStreaming: true })
+      
+      useAppStore.setState({
+        devices: [device],
+        deviceStates: { [device.device_id]: deviceState },
+      })
+      
+      expect(useAppStore.getState().isAnyDeviceStreaming()).toBe(true)
+    })
+
+    it('isAnyDeviceStreaming returns false when no devices are streaming', () => {
+      const device = createMockDevice()
+      const deviceState = createMockDeviceState(device, { isActive: true, isStreaming: false })
+      
+      useAppStore.setState({
+        devices: [device],
+        deviceStates: { [device.device_id]: deviceState },
+      })
+      
+      expect(useAppStore.getState().isAnyDeviceStreaming()).toBe(false)
+    })
+  })
+
+  describe('fetchDevices', () => {
+    const presentDevice = createMockDevice({ device_id: 'present-1', serial_number: 'present-1' })
+    const goneDevice = createMockDevice({ device_id: 'gone-1', serial_number: 'gone-1' })
+
+    function mockDevicesEndpoint(list: ReturnType<typeof createMockDevice>[]) {
+      server.use(
+        http.get('/api/v1/devices/', () => HttpResponse.json(list))
+      )
+    }
+
+    it('never drops a caller: every fetch reaches the backend', async () => {
+      const seen: (string | null)[] = []
+      server.use(
+        http.get('/api/v1/devices/', async ({ request }) => {
+          seen.push(new URL(request.url).searchParams.get('force_refresh'))
+          await new Promise((resolve) => setTimeout(resolve, 20))
+          return HttpResponse.json([presentDevice])
+        })
+      )
+
+      const cached = useAppStore.getState().fetchDevices(false)
+      await useAppStore.getState().fetchDevices(true)
+      await cached
+
+      expect(seen).toEqual([null, 'true'])
+      expect(useAppStore.getState().devices.map((d) => d.device_id)).toEqual(['present-1'])
+    })
+
+    it('ignores a response older than one already applied', async () => {
+      let call = 0
+      server.use(
+        http.get('/api/v1/devices/', async () => {
+          call += 1
+          if (call === 1) {
+            // First request is slow and returns a list the second one supersedes.
+            await new Promise((resolve) => setTimeout(resolve, 40))
+            return HttpResponse.json([goneDevice])
+          }
+          return HttpResponse.json([presentDevice])
+        })
+      )
+
+      const stale = useAppStore.getState().fetchDevices()
+      await useAppStore.getState().fetchDevices()
+      await stale
+
+      expect(useAppStore.getState().devices.map((d) => d.device_id)).toEqual(['present-1'])
+    })
+  })
+
+  describe('Stream Configuration', () => {
+    it('can set stream configs directly via setState', () => {
+      const device = createMockDevice()
+      const config = {
+        stream_type: 'depth' as const,
+        format: 'Z16',
+        enabled: true,
+        enable: true,
+        resolution: { width: 1280, height: 720 },
+        framerate: 30,
+      }
+      const deviceState = createMockDeviceState(device, {
+        isActive: true,
+        streamConfigs: [config],
+      })
+      
+      useAppStore.setState({
+        devices: [device],
+        deviceStates: { [device.device_id]: deviceState },
+      })
+      
+      const state = useAppStore.getState()
+      const configs = state.deviceStates[device.device_id].streamConfigs
+      expect(configs).toContainEqual(config)
+    })
+  })
+
+  describe('Stream profiles', () => {
+    const depthId = `${mockDevice.device_id}-sensor-0`
+
+    async function loadSensors() {
+      useAppStore.setState({ deviceStates: { [mockDevice.device_id]: createMockDeviceState(mockDevice) } })
+      await useAppStore.getState().fetchSensors(mockDevice.device_id)
+      return useAppStore.getState().deviceStates[mockDevice.device_id]
+    }
+
+    function captureStart() {
+      const bodies: unknown[] = []
+      server.use(http.post('/api/v1/devices/:deviceId/sensors/:sensorId/start', async ({ request }) => {
+        bodies.push(await request.json())
+        return HttpResponse.json(null)
+      }))
+      return bodies
+    }
+
+    const rowOf = (stream: string, format: string, width: number, fps: number) =>
+      mockDepthSensorProfiles.find(p => p.stream_type === stream && p.format === format && p.width === width && p.fps === fps)!
+
+    it('starts every stream on the SDK default, and infrared at the default depth resolution/fps', async () => {
+      const state = await loadSensors()
+      const pick = (s: string) => state.streamConfigs.find(c => c.stream_type === s)!
+      expect(state.sensorConfigs[depthId]).toMatchObject({ resolution: { width: 848, height: 480 }, framerate: 30 })
+      expect(pick('infrared-1')).toMatchObject({ format: 'y8', resolution: { width: 848, height: 480 }, framerate: 30 })
+      expect(pick('color')).toMatchObject({ format: 'rgb8', resolution: { width: 1280, height: 720 }, framerate: 30 })
+      expect([pick('accel').framerate, pick('gyro').framerate]).toEqual([100, 200])
+    })
+
+    it('hides infrared index 0', async () => {
+      const ir0 = { ...rowOf('infrared', 'y8', 848, 30), stream_index: 0 }
+      server.use(http.get('/api/v1/devices/:deviceId/sensors/', () =>
+        HttpResponse.json([{ ...mockSensors[0], supported_stream_profiles: [...mockDepthSensorProfiles, ir0] }])))
+
+      const state = await loadSensors()
+
+      expect(state.streamConfigs.map(c => c.stream_type)).not.toContain('infrared-0')
+      expect(state.sensors[0].supported_stream_profiles).not.toContainEqual(ir0)
+    })
+
+    it('starts the sensor with the listed profile of each enabled stream', async () => {
+      const state = await loadSensors()
+      const ir = state.streamConfigs.find(c => c.stream_type === 'infrared-1')!
+      useAppStore.getState().updateStreamConfig(mockDevice.device_id, { ...ir, enable: true })
+      const bodies = captureStart()
+
+      await useAppStore.getState().startSensorStreaming(mockDevice.device_id, depthId)
+
+      expect(bodies).toEqual([{ profiles: [rowOf('depth', 'z16', 848, 30), rowOf('infrared', 'y8', 848, 30)] }])
+      expect(useAppStore.getState().deviceStates[mockDevice.device_id].sensorStreamingStatus[depthId])
+        .toMatchObject({ is_streaming: true, stream_types: ['depth', 'infrared-1'] })
+    })
+
+    it('does not start a format the selected resolution lacks', async () => {
+      const state = await loadSensors()
+      const ir = state.streamConfigs.find(c => c.stream_type === 'infrared-1')!
+      useAppStore.getState().updateStreamConfig(mockDevice.device_id, { ...ir, format: 'y16', enable: true })
+      const bodies = captureStart()
+
+      await useAppStore.getState().startSensorStreaming(mockDevice.device_id, depthId)
+
+      expect(bodies).toEqual([])
+      expect(useAppStore.getState().error).toBe('infrared-1 has no y16 profile at 848x480 30fps')
+    })
+  })
+
+  describe('Aggregate Getters', () => {
+    it('isStreaming reflects device streaming state', () => {
+      const device = createMockDevice()
+      const deviceState = createMockDeviceState(device, {
+        isActive: true,
+        isStreaming: true,
+      })
+      
+      useAppStore.setState({
+        devices: [device],
+        deviceStates: { [device.device_id]: deviceState },
+      })
+      
+      // Check isStreaming through the getter
+      const state = useAppStore.getState()
+      const isAnyStreaming = Object.values(state.deviceStates).some(ds => ds.isStreaming)
+      expect(isAnyStreaming).toBe(true)
+    })
+
+    it('isStreaming getter returns false when no devices are streaming', () => {
+      const device = createMockDevice()
+      const deviceState = createMockDeviceState(device, {
+        isActive: true,
+        isStreaming: false,
+      })
+      
+      useAppStore.setState({
+        devices: [device],
+        deviceStates: { [device.device_id]: deviceState },
+      })
+      
+      const state = useAppStore.getState()
+      const isAnyStreaming = Object.values(state.deviceStates).some(ds => ds.isStreaming)
+      expect(isAnyStreaming).toBe(false)
+    })
+
+    it('isAnyDeviceStreaming tracks deviceStates after a state update', () => {
+      const device = createMockDevice()
+
+      expect(useAppStore.getState().isAnyDeviceStreaming()).toBe(false)
+
+      useAppStore.setState({
+        devices: [device],
+        deviceStates: {
+          [device.device_id]: createMockDeviceState(device, { isActive: true, isStreaming: true }),
+        },
+      })
+
+      expect(useAppStore.getState().isAnyDeviceStreaming()).toBe(true)
+    })
+  })
+})

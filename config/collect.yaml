@@ -1,0 +1,45 @@
+# LeRobot ACT 数据采集（data_collect/、teleop_gui/）。按 LeRobot 0.6.2 lerobot-record 的默认值：
+# 30 fps、图像 640x480 RGB（LeRobot 的示例相机配置），图像存成视频（use_videos）。
+
+dataset:
+  root: data                     # 相对工程根目录：data/raw/<name>/ 原始片段，data/lerobot/<name>/ LeRobot 数据集
+  name: marvin_dual              # 数据集名；repo_id = <repo_owner>/<name>
+  repo_owner: local
+  task: "Pick up the object and place it in the box."   # 任务描述（ACT 不用，但 LeRobot 每帧都要求有 task）
+  fps: 30                        # LeRobot 默认
+  episode_time_s: null           # 每段不设时间上限：操作者按 → 保存、← 丢弃（填数字则到时自动停止；LeRobot 默认 60）
+  robot_type: marvin_m6s_dual
+  auto_convert: true             # 每段保存后在后台转成 LeRobot 格式（lerobot 环境，nice 10）
+  delete_raw_images_after_convert: true   # 转换并核对帧数后删掉原始 PNG（一段 60 s 约 3 GB）；frames.npz 和 episode.json 保留
+
+# 相机：名字就是数据集里的 observation.images.<名字>。serial 为 null 时由 GUI「识别相机」绑定，
+# 绑定结果写在 config/camera_serials.json（不改本文件）。
+cameras:
+  cam_high:                      # Gemini 335（俯视/全局）
+    label: 俯视 · Gemini 335              # 界面上的名字（数据集里用上面的键）
+    type: orbbec
+    width: 640
+    height: 480
+    fps: 30
+  cam_left_wrist:                # D405（左臂 A）
+    label: 左腕 · D405              # 界面上的名字（数据集里用上面的键）
+    type: realsense
+    width: 640
+    height: 480
+    fps: 30
+  cam_right_wrist:               # D405（右臂 B）
+    label: 右腕 · D405              # 界面上的名字（数据集里用上面的键）
+    type: realsense
+    width: 640
+    height: 480
+    fps: 30
+
+state_stream:
+  address: 127.0.0.1:47300       # 遥操（drive --publish-state）发、采集收
+  max_age_s: 0.1                 # 状态比这旧的帧算“状态过期”
+max_frame_age_s: 0.1             # 图像比这旧的帧算“图像过期”（30 fps 下约 3 帧）
+max_bad_fraction: 0.05           # 过期帧超过这个比例，保存时提醒
+
+min_free_disk_gb: 5                # 录制中磁盘剩余低于这个就自动停止（PNG 约 3 GB/分钟）
+image_writer_threads_per_camera: 4   # 和 LeRobot 默认一样
+lerobot_python: /home/robot/miniforge3/envs/lerobot/bin/python
