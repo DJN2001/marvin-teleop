@@ -17,7 +17,10 @@ class FakeCamera(Camera):
         self.fake = {'auto': True, 'exposure': 156, 'gain': 16}
 
     def _control_info(self):
-        return {'auto': self.fake['auto'], 'exposure': (1, 10000, 1, self.fake['exposure']), 'gain': (0, 128, 1, self.fake['gain'])}
+        info = {'auto': self.fake['auto'], 'exposure': (1, 10000, 1, self.fake['exposure'])}
+        if 'gain' not in self.unsupported:
+            info['gain'] = (0, 128, 1, self.fake['gain'])
+        return info
 
     def _apply_controls(self):
         self.fake.update({k: v for k, v in self.controls.items() if k in self.fake})

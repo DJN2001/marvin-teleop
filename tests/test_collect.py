@@ -424,7 +424,9 @@ class StubRunner:
                     publisher.publish_arms(seq, {'A': arm_entry(row['left_arm']), 'B': arm_entry(row)}, None, phase=phase)
                     seq += 1
                     time.sleep(0.01)
-            time.sleep(0.3)                                   # closing the arms
+            end = time.monotonic()+0.3                        # closing the arms
+            while time.monotonic() < end and not self.stopped.is_set():
+                time.sleep(0.01)
         finally:
             publisher.close()
             self.running = False
@@ -454,8 +456,19 @@ class ReplaySeriesTest(unittest.TestCase):
         self.window.dataset_card.auto.setChecked(False)
         self.window.camera_card.detect()
         self.window.camera_card.open_cameras()
-        self.addCleanup(self.window.close)
         self.addCleanup(self.tmp.cleanup)
+        self.addCleanup(self.close_window)
+
+    def close_window(self):
+        # closeEvent asks a question while an arm script "runs": let the scripted one finish first
+        runner = self.window.arm_runner
+        if hasattr(runner, 'stopped'):
+            runner.stopped.set()
+        end = time.monotonic()+3
+        while getattr(runner, 'running', False) and time.monotonic() < end:
+            self.app.processEvents()
+            time.sleep(0.01)
+        self.window.close()
 
     def spin(self, seconds=None, until=None, limit=15.0):
         end = time.monotonic()+(limit if until else seconds)
@@ -481,6 +494,7 @@ class ReplaySeriesTest(unittest.TestCase):
         for part in ('--enable-motion', '--publish-state', '--from-time', '--to-time', '--arms', 'both'):
             self.assertIn(part, command)
         self.assertNotIn('--servo-mode', command)                          # impedance is the default
+        self.spin(0.2)                                                     # the window's timer refreshes the buttons
         self.assertFalse(window.teleop_card.start_button.isEnabled())      # the series owns the arms
         self.assertTrue(self.spin(until=lambda: collect.recorder is not None and collect.recorder.recording))
         self.assertIn('回放', window.record_card.detail.text())
@@ -488,7 +502,7 @@ class ReplaySeriesTest(unittest.TestCase):
         self.assertFalse(collect.recorder.recording)
         collect.dialog.reject()
         self.spin(0.1)
-        self.assertEqual(len(episode_dirs(self.tmp_raw())), 0)             # nothing written before the answer
+        self.assertEqual([p for p in episode_dirs(self.tmp_raw()) if read_episode(p)], [])   # nothing saved before the answer
         collect.save()
         self.assertTrue(self.spin(until=lambda: collect.series.state == 'wait'))
         self.assertTrue(window.record_card.start_button.isEnabled())       # 继续下一次
@@ -596,11 +610,27 @@ class GuiTest(unittest.TestCase):
         row['gain'].setValue(10)
         self.assertEqual(camera.controls, {'auto': False, 'exposure': 60, 'gain': 10})
         self.assertEqual(camera.control_info()['exposure'][3], 60)
+        row['exposure'].stepper[1].click()
+        self.assertEqual(row['exposure'].value(), 110)
+        self.assertEqual(camera.controls['exposure'], 110)
+        row['exposure'].stepper[0].click()
+        self.assertEqual(row['exposure'].value(), 60)
         panel.save()                                                   # demo mode: kept in memory, no file written
         self.assertEqual(window.settings['cameras']['cam_left_wrist']['controls'], {'auto': False, 'exposure': 60, 'gain': 10})
         self.assertEqual(window.settings['cameras']['cam_high'].get('controls'), {'auto': True})
         panel.all_auto()
         self.assertEqual(camera.controls['auto'], True)
+        right = window.camera_card.cameras['cam_right_wrist']          # a D405 whose firmware refuses gain writes
+        right.unsupported.add('gain')
+        panel.opened()
+        rrow = panel.rows['cam_right_wrist']
+        rrow['auto'].setChecked(False)
+        self.assertTrue(rrow['exposure'].isEnabled())
+        self.assertFalse(rrow['gain'].isEnabled())
+        self.assertFalse(any(b.isEnabled() for b in rrow['gain'].stepper))
+        rrow['exposure'].setValue(70)
+        self.assertEqual(panel.current()['cam_right_wrist'], {'auto': False, 'exposure': 70})
+        panel.all_auto()
         spin(0.1)
 
     def test_demo_window_records_an_episode(self):

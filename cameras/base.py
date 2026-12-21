@@ -23,6 +23,7 @@ class Camera:
     def __init__(self, name, width=640, height=480, fps=30, serial=None, clock=time.monotonic, controls=None):
         self.name, self.width, self.height, self.fps, self.serial = name, int(width), int(height), int(fps), serial
         self.controls = dict(controls or {})
+        self.unsupported = set()                        # controls the device lists but refuses to write (e.g. D405 gain)
         self.clock = clock
         self.lock = threading.Lock()
         self.frame = self.stamp = None

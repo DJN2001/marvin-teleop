@@ -41,6 +41,10 @@ class RealSenseCamera(Camera):
         profile = self.pipeline.start(config)
         device = profile.get_device()
         self.sensor = self._find_sensor(rs, device)
+        # D405 gain cannot be used while streaming: every write, and later even the read, fails with
+        # RS2_USB_STATUS_PIPE (firmware 5.15.1.55, RSUSB backend; checked 2026-12-21 on both cameras).
+        # Exposure works, so only exposure is offered.
+        self.unsupported.add('gain')
 
     @staticmethod
     def _find_sensor(rs, device):
@@ -63,8 +67,18 @@ class RealSenseCamera(Camera):
         if self.sensor is None:
             return {}
         rs = self.rs
-        return {'auto': bool(self.sensor.get_option(rs.option.enable_auto_exposure)),
-                'exposure': self._range(rs.option.exposure), 'gain': self._range(rs.option.gain)}
+        info = {'auto': bool(self.sensor.get_option(rs.option.enable_auto_exposure)),
+                'exposure': self._range(rs.option.exposure)}
+        if 'gain' not in self.unsupported:
+            info['gain'] = self._range(rs.option.gain)
+        return info
+
+    def _set(self, option, value):
+        """One option write; the error says which option and value the camera refused."""
+        try:
+            self.sensor.set_option(option, float(value))
+        except RuntimeError as error:
+            raise CameraError(f'{option} = {value} 被相机拒绝：{error}') from error
 
     def _apply_controls(self):
         """Units are the library's: exposure in 100 us, gain unitless."""
@@ -72,12 +86,10 @@ class RealSenseCamera(Camera):
             raise CameraError(f'{self.name}：找不到彩色传感器')
         rs, c = self.rs, self.controls
         if 'auto' in c:
-            self.sensor.set_option(rs.option.enable_auto_exposure, 1.0 if c['auto'] else 0.0)
+            self._set(rs.option.enable_auto_exposure, 1 if c['auto'] else 0)
         if not c.get('auto', False):
             if 'exposure' in c:
-                self.sensor.set_option(rs.option.exposure, float(c['exposure']))
-            if 'gain' in c:
-                self.sensor.set_option(rs.option.gain, float(c['gain']))
+                self._set(rs.option.exposure, c['exposure'])
 
     def _grab(self):
         try:

@@ -217,7 +217,7 @@ class ExposurePanel(QWidget):
             grid.addWidget(QLabel(label_of(name, spec).split(' · ')[0]), row*2, 0)
             grid.addWidget(auto, row*2, 1)
             grid.addWidget(QLabel('曝光'), row*2, 2)
-            grid.addLayout(self._with_steppers(exposure), row*2, 3)
+            grid.addLayout(self._with_steppers(exposure, 50), row*2, 3)
             grid.addWidget(exposure_value, row*2, 4)
             grid.addWidget(QLabel('增益'), row*2+1, 2)
             grid.addLayout(self._with_steppers(gain), row*2+1, 3)
@@ -240,8 +240,8 @@ class ExposurePanel(QWidget):
         return slider
 
     @staticmethod
-    def _with_steppers(slider):
-        """[−] slider [+]: the buttons move it by 1 % of its range (at least one step); holding repeats."""
+    def _with_steppers(slider, click_step=None):
+        """[−] slider [+]: exposure moves 50 per click (D405: 5 ms), gain 1 % of its range (at least one step); holding repeats."""
         row = QHBoxLayout()
         row.setContentsMargins(0, 0, 0, 0)
         row.setSpacing(6)
@@ -254,7 +254,7 @@ class ExposurePanel(QWidget):
             b.setFixedSize(26, 26)
             b.setStyleSheet('QToolButton { padding: 0; font-size: 12pt; font-weight: 700; }')
             b.clicked.connect(lambda _=False, sg=sign: slider.setValue(
-                slider.value()+sg*max(slider.singleStep(), (slider.maximum()-slider.minimum())//100)))
+                slider.value()+sg*(click_step or max(slider.singleStep(), (slider.maximum()-slider.minimum())//100))))
             b.setEnabled(False)
             slider.stepper = getattr(slider, 'stepper', []) + [b]
             if sign < 0:
@@ -280,6 +280,7 @@ class ExposurePanel(QWidget):
                         slider.setPageStep(max(1, int((high-low)/20)))
                         slider.setValue(int(value))
                     row[key+'_label'].setText(str(slider.value()) if key in info else '')
+                row['has_gain'] = 'gain' in info
                 row['auto'].setChecked(bool(info.get('auto', True)))
                 for key in ('auto', 'exposure', 'gain'):
                     row[key].setEnabled(bool(info))
@@ -292,10 +293,12 @@ class ExposurePanel(QWidget):
         present = row['auto'].isEnabled()
         manual = not row['auto'].isChecked() and present
         for key in ('exposure', 'gain'):
-            row[key].setEnabled(manual)
+            usable = manual and (key != 'gain' or row.get('has_gain', True))
+            row[key].setEnabled(usable)
             for b in getattr(row[key], 'stepper', []):
-                b.setEnabled(manual)
-            row[key+'_label'].setText(str(row[key].value()) if present else '')
+                b.setEnabled(usable)
+            shown = present and (key != 'gain' or row.get('has_gain', True))
+            row[key+'_label'].setText(str(row[key].value()) if shown else '')
             row[key+'_label'].setStyleSheet('' if manual else f'color: {theme.MUTED};')    # grey = what auto picked
 
     def refresh_auto(self):
@@ -325,7 +328,8 @@ class ExposurePanel(QWidget):
             if row['auto'].isChecked():
                 camera.set_controls(auto=True)
             else:
-                camera.set_controls(auto=False, exposure=row['exposure'].value(), gain=row['gain'].value())
+                camera.set_controls(auto=False, exposure=row['exposure'].value(),
+                                    gain=row['gain'].value() if row.get('has_gain', True) else None)
         except CameraError as error:
             self.card.window.log(str(error), 'bad')
 
@@ -335,7 +339,9 @@ class ExposurePanel(QWidget):
             if not row['auto'].isEnabled():
                 continue
             out[name] = ({'auto': True} if row['auto'].isChecked() else
-                         {'auto': False, 'exposure': row['exposure'].value(), 'gain': row['gain'].value()})
+                         {'auto': False, 'exposure': row['exposure'].value()})
+            if not row['auto'].isChecked() and row.get('has_gain', True):
+                out[name]['gain'] = row['gain'].value()
         return out
 
     def all_auto(self):
@@ -352,7 +358,7 @@ class ExposurePanel(QWidget):
         if not self.card.demo:
             collect_settings.save_controls({n: s['controls'] for n, s in self.card.settings['cameras'].items() if s.get('controls')})
         self.card.window.log('已保存曝光：' + '；'.join(
-            f"{label_of(n, self.card.settings['cameras'][n]).split(' · ')[0]} " + ('自动' if c['auto'] else f"曝光 {c['exposure']} 增益 {c['gain']}")
+            f"{label_of(n, self.card.settings['cameras'][n]).split(' · ')[0]} " + ('自动' if c['auto'] else f"曝光 {c['exposure']}" + (f" 增益 {c['gain']}" if 'gain' in c else ''))
             for n, c in values.items()))
 
 
